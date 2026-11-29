@@ -275,7 +275,7 @@ contract EASClaimIssuer is IClaimIssuer, AccessManaged {
     // Unsupported surface. Revocation lives on EAS, not on this contract.
 
     /// @inheritdoc IClaimIssuer
-    function revokeClaimByDigest(bytes32) external pure {
+    function revokeClaim(address, uint256, Structs.ClaimData calldata) external pure {
         revert Errors.EASNotSupported();
     }
 

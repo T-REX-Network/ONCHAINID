@@ -623,9 +623,10 @@ contract EASClaimIssuerTest is OnchainIDSetup {
 
     /* ----- unsupported surface ----- */
 
-    function test_revokeClaimByDigest_reverts() public {
+    function test_revokeClaim_reverts() public {
+        Structs.ClaimData memory anyClaimData;
         vm.expectRevert(Errors.EASNotSupported.selector);
-        adapter.revokeClaimByDigest(bytes32(uint256(1)));
+        adapter.revokeClaim(address(aliceIdentity), 1, anyClaimData);
     }
 
     /// @notice `isDigestRevoked` answers `false` instead of reverting so compliance call

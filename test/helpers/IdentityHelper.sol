@@ -181,7 +181,7 @@ library IdentityHelper {
         installs[12] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: claimsModule,
-            initData: abi.encodePacked(IClaimIssuer.revokeClaimByDigest.selector),
+            initData: abi.encodePacked(IClaimIssuer.revokeClaim.selector),
             purpose: 0
         });
         installs[13] = Structs.ModuleInstall({
@@ -300,7 +300,7 @@ library IdentityHelper {
         modules[8] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: address(claimsModule),
-            initData: abi.encodePacked(IClaimIssuer.revokeClaimByDigest.selector),
+            initData: abi.encodePacked(IClaimIssuer.revokeClaim.selector),
             purpose: 0
         });
         modules[9] = Structs.ModuleInstall({

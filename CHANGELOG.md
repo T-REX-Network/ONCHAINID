@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking changes
+
+- `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. Module bundles route the new selector instead of the old one.
+
 ## [3.1.0]
 
 Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted claim issuers, factory identity records and paged registry views. The key registry now reports the interface an implementation needs (see `IKeyRegistry` below), and a 3.0.0 deployment has no such check, so do not upgrade a 3.0.0 deployment to this release: deploy the full stack again.

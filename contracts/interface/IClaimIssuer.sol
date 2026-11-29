@@ -59,10 +59,14 @@ interface IClaimIssuer is IIdentity {
     event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
 
     /**
-     * @dev Mark a claim as spent. Canonical revocation entry point.
-     * @param claimStructHash the claim's EIP-712 struct hash (not the digest) to mark spent.
+     * @dev Mark a claim this issuer signed as spent. Canonical revocation entry point. The claim's
+     *      EIP-712 struct hash, which revocations are keyed on, is computed from the claim itself,
+     *      so a caller cannot pass the digest by mistake and revoke nothing.
+     * @param _subject the identity the claim is about.
+     * @param _topic the claim topic.
+     * @param _data the claim's data, as signed.
      */
-    function revokeClaimByDigest(bytes32 claimStructHash) external;
+    function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external;
 
     /**
      * @dev Returns true if the claim has been marked spent (revoked or removed).

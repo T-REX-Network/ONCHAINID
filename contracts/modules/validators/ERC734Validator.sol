@@ -888,13 +888,15 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return _store().registries[account].claimsByTopic[topic].values(start, end);
     }
 
-    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Takes the claim's
-    ///         EIP-712 struct hash ({getClaimStructHash}), not the digest, so a revocation
-    ///         survives a change of the issuer's domain.
-    function revokeClaimByDigest(bytes32 claimStructHash) external {
+    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Revocations are keyed
+    ///         on the claim's EIP-712 struct hash ({getClaimStructHash}), not the digest, so a
+    ///         revocation survives a change of the issuer's domain. The hash is computed here,
+    ///         so a caller cannot pass the digest instead and revoke nothing.
+    function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external {
         address account = msg.sender;
         address caller = _msgSender();
         _requireManagement(account, caller);
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         require(!_store().registries[account].revokedClaims[claimStructHash], Errors.ClaimAlreadyRevoked());
 
         _store().registries[account].revokedClaims[claimStructHash] = true;
@@ -989,8 +991,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return keccak256(abi.encode(_METADATA_TYPEHASH, _scheme, keccak256(bytes(_uri))));
     }
 
-    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaimByDigest}
-    ///         and {isDigestRevoked} take. Unlike {getClaimHash} it has no domain in it, so it is
+    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaim} computes
+    ///         and {isDigestRevoked} takes. Unlike {getClaimHash} it has no domain in it, so it is
     ///         the same for every issuer.
     function getClaimStructHash(address _subject, uint256 _topic, Structs.ClaimData memory _data)
         public
