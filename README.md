@@ -107,6 +107,13 @@ An identity answers ERC-1271 `isValidSignature` with plain ERC-1271: the signatu
 - **An identity that co-owns a multisig is not covered by "no assets".** When an identity is an owner of a Safe or another multisig account, its signature is a vote. A key shared with another owner, such as the key's own wallet or a second identity, makes one signature count for both, so one person can reach the threshold alone. Keep each signing key on one owner only, and check the owner set before deploying the account and before adding a key.
 - **Why not ERC-7739.** ERC-7739 would bind each signature to the identity, but it does not compose: a key that is itself a smart wallet using ERC-7739 could not produce a readable signature for the identity. Plain ERC-1271 works with every app.
 
+## Replacing and revoking claims
+
+A signed claim stays valid until it expires or its issuer revokes it. A holder keeps one claim per issuer and topic.
+
+- **`addClaimTo` revokes the claim it replaces.** When an issuer writes a new claim for the same subject and topic through `addClaimTo`, the claim it last wrote there is revoked, so the holder cannot put the older one back.
+- **A claim the holder added itself is not tracked.** If the issuer handed the claim over off-chain and the holder added it, the issuer must revoke the old claim itself when it issues the replacement.
+
 ## Recovery module integration notes
 
 `RecoveryModule` adds social recovery to an identity. It is a thin wrapper around OpenZeppelin's `ERC7579SocialRecoveryExecutor`, pulled in from the `openzeppelin-accounts` repository via soldeer, pinned to the commit that closes OpenZeppelin's September 2026 audit of that module. All recovery logic lives upstream; the wrapper only turns the upstream `abstract` contract into a deployable one.

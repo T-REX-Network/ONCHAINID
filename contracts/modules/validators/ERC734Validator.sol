@@ -100,7 +100,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      (see {_addKey}), so that set holds signer keys only. Module keys still appear under
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
-    ///      least one claim; it is appended last so the fields before it keep their slots.
+    ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
+    ///      wrote through {addClaimTo} per subject and topic, so the next one can revoke it.
+    ///      New fields are appended last so the fields before them keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -109,6 +111,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         mapping(uint256 topic => EnumerableSet.Bytes32Set) claimsByTopic;
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
+        mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -942,6 +945,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///         is accepted when the target granted the calling issuer identity a CLAIM_SIGNER or
     ///         CLAIM_ADDER key, or when the issuer passes the trusted-issuer gate (factory
     ///         CLAIM_ISSUER type record plus reputation threshold) — no per-target grant needed.
+    ///         The claim this issuer last wrote here for the same subject and topic is revoked,
+    ///         so the holder cannot put the replaced claim back.
     function addClaimTo(
         uint256 _topic,
         uint256 _scheme,
@@ -958,6 +963,19 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             _getClaimStatus(account, _identity, _topic, _signature, _data) == IClaimIssuer.ClaimStatus.Valid,
             Errors.InvalidClaim()
         );
+
+        // The holder keeps one claim per issuer and topic, so the new claim replaces the old one
+        // there. The old one is still signed and unexpired, so without a revocation the holder
+        // could add it back, or serve it from its own claim handler.
+        AccountRegistry storage issuerRegistry = _store().registries[account];
+        bytes32 claimStructHash = _getClaimStructHash(address(_identity), _topic, _data);
+        bytes32 replacedClaimStructHash = issuerRegistry.lastClaimAddedTo[address(_identity)][_topic];
+        bool replacesAnotherClaim = replacedClaimStructHash != bytes32(0) && replacedClaimStructHash != claimStructHash;
+        if (replacesAnotherClaim && !issuerRegistry.revokedClaims[replacedClaimStructHash]) {
+            issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
+            emit ClaimRevoked(replacedClaimStructHash, account, caller);
+        }
+        issuerRegistry.lastClaimAddedTo[address(_identity)][_topic] = claimStructHash;
 
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,

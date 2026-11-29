@@ -409,19 +409,69 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         _addClaimToAlice(FRESH_TOPIC, scheme + 1, signature, data, "ipfs://issuer-doc");
     }
 
-    /// @notice Replaying an older still-valid attestation with an arbitrary uri fails too:
-    ///         the binding is per-attestation.
-    function test_reAddClaim_olderAttestation_differentUri_reverts() public {
+    /// @notice An issuer that replaces its claim revokes the one it replaced. The holder keeps one
+    ///         claim per issuer and topic, so the older claim has nowhere else to be valid.
+    function test_addClaimTo_revokesTheClaimItReplaces() public {
         (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
         _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
+        bytes32 firstClaimStructHash =
+            onchainidSetup.signatureValidator.getClaimStructHash(address(aliceIdentity), FRESH_TOPIC, firstData);
 
+        (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
+        vm.expectEmit(address(onchainidSetup.signatureValidator));
+        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), claimIssuerOwner);
+        _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
+
+        IClaimIssuer issuer = IClaimIssuer(address(claimIssuer));
+        IIdentity holder = IIdentity(address(aliceIdentity));
+        assertFalse(issuer.isClaimValid(holder, FRESH_TOPIC, firstSig, firstData), "the replaced claim is revoked");
+        assertTrue(issuer.isClaimValid(holder, FRESH_TOPIC, secondSig, secondData), "the new claim is valid");
+    }
+
+    /// @notice The replaced claim cannot be written back through the issuer either.
+    function test_addClaimTo_RevertWhen_TheIssuerReAddsTheClaimItReplaced() public {
+        (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
         (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
         _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
 
-        vm.expectRevert(abi.encodeWithSelector(Errors.ClaimMetadataMismatch.selector, scheme, "ipfs://attacker"));
-        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://attacker");
+        vm.expectRevert(Errors.InvalidClaim.selector);
+        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
+    }
+
+    /// @notice The holder cannot put the replaced claim back on its own identity. Before, a
+    ///         holder could keep a superseded claim (an older KYC level, say) in force until it
+    ///         expired.
+    function test_addClaim_RevertWhen_TheHolderPutsBackAClaimTheIssuerReplaced() public {
+        (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
+        (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
+        _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
+
+        // alice holds MANAGEMENT on her identity, which is enough to add a claim to it.
+        vm.prank(alice);
+        vm.expectRevert(Errors.InvalidClaim.selector);
+        IERC735(address(aliceIdentity))
+            .addClaim(FRESH_TOPIC, scheme, address(claimIssuer), firstSig, firstData, "ipfs://v1");
+    }
+
+    /// @notice Writing the same claim again replaces nothing, so it stays valid.
+    function test_addClaimTo_sameClaimAgain_staysValid() public {
+        (uint256 scheme,, bytes memory signature, Structs.ClaimData memory data) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, signature, data, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, signature, data, "ipfs://v1");
+
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, signature, data)
+        );
     }
 
     /// @notice A fresh attestation committing to a new uri repoints the record in one call.
