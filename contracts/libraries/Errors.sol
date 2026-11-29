@@ -105,6 +105,10 @@ library Errors {
     ///         outbound calls.
     error IdentityNoValidatorOrExecutor();
 
+    /// @notice Reverts when `initialize` runs outside the constructor of an identity proxy, for
+    ///         example on an EOA that delegates to the implementation through EIP-7702.
+    error IdentityInitializedOutsideDeploy();
+
     /// @notice Reverts when a wallet is already linked to a different identity than the one
     ///         currently trying to claim it. Sticky binding: a wallet can be re-linked only to
     ///         its original identity, never to another.

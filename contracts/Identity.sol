@@ -154,6 +154,11 @@ contract Identity is Initializable, SmartAccount, ERC165 {
         Structs.KeyParam[] calldata _keys,
         Structs.ModuleInstall[] calldata _modules
     ) external virtual initializer {
+        // An address has no code while its constructor runs, so this holds only inside the
+        // proxy constructor. Without it, an EOA that delegates to this implementation through
+        // EIP-7702 runs it on empty storage, and the first caller would choose its keys.
+        require(address(this).code.length == 0, Errors.IdentityInitializedOutsideDeploy());
+
         // The account needs at least a validator (to verify signatures) or an executor
         // (to dispatch outbound calls). Without either it can't do anything useful.
         require(_hasValidatorOrExecutor(_modules), Errors.IdentityNoValidatorOrExecutor());
