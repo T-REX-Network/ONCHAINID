@@ -777,8 +777,11 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // {getIdentity}), so linking it as a wallet of another identity would give one
         // address two resolutions. Every link path funnels through here (deploy
         // auto-link, linkAccount, cross-chain confirm), so that state is unreachable.
-        (bool isEvm, uint256 chainId, address addr) = InteroperableAddress.tryParseEvmV1(account);
-        if (isEvm && chainId == block.chainid) {
+        // The rule holds for an EVM wallet on any chain: CREATE3 gives an identity the same
+        // address on every chain, and on another chain its ACTION keys can make it send a
+        // cross-chain proposal that names an identity they control.
+        (bool isEvm,, address addr) = InteroperableAddress.tryParseEvmV1(account);
+        if (isEvm) {
             require(_storage().identityTypes[addr] == 0, Errors.CannotLinkFactoryIdentity(addr));
         }
 

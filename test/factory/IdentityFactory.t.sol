@@ -2157,6 +2157,23 @@ contract IdentityFactoryTest is OnchainIDSetup {
         assertEq(pendingId, address(aliceIdentity));
     }
 
+    /// @notice An identity's address on another chain cannot be linked to a different identity.
+    ///         CREATE3 gives the identity the same address there, and an ACTION key on it can
+    ///         make it send a proposal through the gateway that names an identity the attacker
+    ///         controls. The attacker's identity then settles it, and the refusal lands there.
+    function test_settlePendingCrossChainLink_RevertWhen_TheWalletIsAnIdentityOnAnotherChain() public {
+        uint256 otherChainId = block.chainid + 1;
+        MockERC7786Gateway gateway = _deployTrustedGatewayFor(bytes2(0x0000), _chainRef(otherChainId));
+        bytes memory aliceIdentityOnOtherChain = InteroperableAddress.formatEvmV1(otherChainId, address(aliceIdentity));
+        bytes memory payload =
+            _crossChainPayload(aliceIdentityOnOtherChain, address(bobIdentity), block.timestamp + 1 hours);
+        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(24)), aliceIdentityOnOtherChain, payload);
+
+        vm.prank(address(bobIdentity));
+        vm.expectRevert(abi.encodeWithSelector(Errors.CannotLinkFactoryIdentity.selector, address(aliceIdentity)));
+        onchainidSetup.idFactory.settlePendingCrossChainLink(aliceIdentityOnOtherChain, true);
+    }
+
     /// @notice Invariant behind the single-binding link rule: every single-binding
     ///         identity leaves the factory with its one account already linked, so the
     ///         empty-set allowance in _linkAccount is spent by the deploy auto-link and
