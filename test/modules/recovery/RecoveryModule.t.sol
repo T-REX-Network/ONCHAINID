@@ -3,6 +3,7 @@ pragma solidity ^0.8.27;
 
 import { OnchainIDSetup } from "../../helpers/OnchainIDSetup.sol";
 import { ERC7579DelayedExecutor } from "@openzeppelin/accounts/modules/executors/ERC7579DelayedExecutor.sol";
+import { ERC7579Utils } from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import { IERC7579Execution } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import { Identity } from "contracts/Identity.sol";
 import { IERC734 } from "contracts/interface/IERC734.sol";
@@ -823,6 +824,19 @@ contract RecoveryModuleTest is OnchainIDSetup {
         assertTrue(
             IERC734(address(bobIdentity)).keyHasPurpose(keccak256(abi.encodePacked(newOwner)), KeyPurposes.MANAGEMENT)
         );
+    }
+
+    /// @notice A recovery in TRY mode is refused at scheduling. Anyone can run a ready recovery,
+    ///         and with too little gas a TRY recovery would be used up without adding the key.
+    function test_startRecovery_RevertWhen_GuardiansApproveTryMode() public {
+        bytes32 salt = bytes32(uint256(47));
+        bytes32 singleCallInTryMode = bytes32(abi.encodePacked(ERC7579Utils.CALLTYPE_SINGLE, ERC7579Utils.EXECTYPE_TRY));
+        bytes memory recoveryData = _addNewOwnerCalldata();
+        bytes memory approvals =
+            _guardianBundle(_scheduleDigest(address(aliceIdentity), salt, singleCallInTryMode, recoveryData));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.UnsupportedExecutionMode.selector, singleCallInTryMode));
+        recovery.startRecovery(address(aliceIdentity), salt, singleCallInTryMode, recoveryData, approvals);
     }
 
     // ---- helpers ----
