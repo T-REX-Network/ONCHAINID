@@ -546,6 +546,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      {_scopeAllows}, and ACTION was already required there, so this only decides targets:
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
+    ///        the EntryPoint                  -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
     function _targetAllowed(address account, address target) private view returns (bool) {
@@ -563,6 +564,13 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // The factory is an external target, so without this an ACTION key could, for example,
         // terminally revoke one of the identity's wallets. MANAGEMENT already passed, so reject.
         if (target == address(factory)) return false;
+
+        // EntryPoint-guard: it keeps the account's gas deposit, stake and nonces per caller. An
+        // ACTION key could otherwise withdraw them, or burn the nonce of a user op a MANAGEMENT
+        // key signed, such as the one that removes the ACTION key. Same EntryPoint as
+        // {Account-entryPoint}; it is read as a constant because calling the account here would
+        // break ERC-7562 validation rules.
+        if (target == address(ERC4337Utils.ENTRYPOINT_V09)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
         // call (addKey, addClaim, etc.) needs MANAGEMENT, which already passed in _scopeAllows, so

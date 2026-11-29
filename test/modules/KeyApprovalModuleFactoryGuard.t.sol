@@ -2,6 +2,7 @@
 pragma solidity ^0.8.27;
 
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
+import { IEntryPointStake } from "@openzeppelin/contracts/interfaces/IERC4337.sol";
 import {
     MODULE_TYPE_EXECUTOR,
     MODULE_TYPE_FALLBACK,
@@ -25,8 +26,8 @@ import { Structs } from "contracts/storage/Structs.sol";
 ///         surfaces decide whether a queued call may run, and all three must treat management-grade
 ///         targets as such: the user-op validator (ERC734Validator._targetAllowed), auto-approval
 ///         (_canAutoApprove), and {approve}. Management-grade targets are the account itself, its
-///         factory (wallet-binding calls), and the key registry (addKey/removeKey rewrite the
-///         account's own key set). Before the fix, `approve` and `_canAutoApprove` authorized every
+///         factory (wallet-binding calls), the key registry (addKey/removeKey rewrite the
+///         account's own key set), and the EntryPoint (the account's deposit, stake and nonces). Before the fix, `approve` and `_canAutoApprove` authorized every
 ///         non-self external target with ACTION, so an ACTION key could push a queued `revokeAccount`
 ///         (terminal) or an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
 contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
@@ -110,6 +111,33 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
     function test_isManagementTarget_coversRegistry() public view {
         address registry = aliceIdentity.registryModule();
         assertTrue(aliceIdentity.isManagementTarget(registry), "registry must be management-grade");
+    }
+
+    /// @notice The EntryPoint keeps the account's deposit, stake and nonces, so it is
+    ///         management-grade like the factory and the registry.
+    function test_isManagementTarget_coversEntryPoint() public view {
+        address entryPoint = address(aliceIdentity.entryPoint());
+        assertTrue(aliceIdentity.isManagementTarget(entryPoint), "EntryPoint must be management-grade");
+    }
+
+    /// @notice An ACTION key cannot withdraw the identity's EntryPoint deposit through the queue:
+    ///         auto-approval refuses it, and an ACTION approver is rejected.
+    function test_approve_entryPointWithdraw_rejectedForActionKey() public {
+        address entryPoint = address(aliceIdentity.entryPoint());
+        address payable attacker = payable(makeAddr("depositAttacker"));
+        bytes memory call = abi.encodeCall(IEntryPointStake.withdrawTo, (attacker, 1 ether));
+
+        // david is ACTION: on an ordinary external target this would run at once.
+        vm.prank(david);
+        uint256 id = IKeyExecutor(address(aliceIdentity)).execute(entryPoint, 0, call);
+
+        KeyApprovalModule.Execution memory queued =
+            onchainidSetup.keyApprovalModule.getExecutionData(address(aliceIdentity), id);
+        assertFalse(queued.executed, "an EntryPoint call must not auto-run for an ACTION key");
+
+        vm.prank(david);
+        vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
+        IKeyExecutor(address(aliceIdentity)).approve(id, true);
     }
 
     /// @notice An ACTION key cannot escalate through the queue by calling `addKey(MANAGEMENT)` on

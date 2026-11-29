@@ -57,6 +57,30 @@ contract UserOpPurposeTest is OnchainIDSetup {
         assertEq(_validate(davidPk, david, _emptyBatch()), ERC4337Utils.SIG_VALIDATION_FAILED);
     }
 
+    // ---- the EntryPoint --------------------------------------------------------------------
+
+    /// @notice The EntryPoint keeps the identity's deposit, stake and nonces, so a call to it is
+    ///         management-grade. An ACTION key could otherwise withdraw them, or burn the nonce
+    ///         of a user op a MANAGEMENT key signed.
+    function test_actionKey_cannotSendAUserOpThatCallsTheEntryPoint() public {
+        assertEq(_validate(davidPk, david, _singleCall(ENTRY_POINT)), ERC4337Utils.SIG_VALIDATION_FAILED);
+    }
+
+    /// @notice The same call hidden in a batch is refused too.
+    function test_actionKey_cannotSendABatchThatCallsTheEntryPoint() public {
+        Execution[] memory batch = new Execution[](2);
+        batch[0] = Execution({ target: makeAddr("target"), value: 0, callData: "" });
+        batch[1] = Execution({ target: ENTRY_POINT, value: 0, callData: "" });
+        bytes memory callData = abi.encodeCall(IERC7579Execution.execute, (BATCH_MODE, abi.encode(batch)));
+
+        assertEq(_validate(davidPk, david, callData), ERC4337Utils.SIG_VALIDATION_FAILED);
+    }
+
+    /// @notice MANAGEMENT still calls the EntryPoint, for example to top up or withdraw the deposit.
+    function test_management_canSendAUserOpThatCallsTheEntryPoint() public {
+        assertEq(_validate(alicePk, alice, _singleCall(ENTRY_POINT)), ERC4337Utils.SIG_VALIDATION_SUCCESS);
+    }
+
     // ---- what still works ------------------------------------------------------------------
 
     /// @notice An ACTION key still sends a batch of external calls.
