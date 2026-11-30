@@ -286,8 +286,8 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     function isManagementTarget(address target) public view returns (bool) {
         // OZ aliases target 0 to the account before dispatch; match that so the checks agree.
         if (target == address(0)) target = address(this);
-        if (target == address(this) || target == identityFactory() || target == registryModule()) return true;
-        return IIdentityFactory(identityFactory()).isGateway(target);
+        return target == address(this) || target == identityFactory() || target == registryModule()
+            || IIdentityFactory(identityFactory()).isGateway(target);
     }
 
     /// @notice The factory that deployed this identity. Implemented by the concrete account
