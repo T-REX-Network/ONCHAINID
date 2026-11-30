@@ -202,12 +202,11 @@ contract EASClaimIssuer is IClaimIssuer, AccessManaged {
     }
 
     /// @inheritdoc IClaimIssuer
-    /// @dev Always `false`: this issuer keeps no digest registry, so it has never
-    ///      revoked a digest. Reverting here would abort compliance call chains
-    ///      (`isVerified` -> `isDigestRevoked` -> `isClaimValid`) on perfectly valid
-    ///      claims. Revocation lives on EAS and surfaces as `Revoked` through
-    ///      `isClaimValid` / `getClaimStatus` — those are the source of truth.
-    function isDigestRevoked(bytes32) external pure returns (bool) {
+    /// @dev Always `false`: this issuer keeps no revocation registry. Reverting here would
+    ///      abort callers that check revocation before validity on perfectly valid claims.
+    ///      Revocation lives on EAS and surfaces as `Revoked` through `isClaimValid` /
+    ///      `getClaimStatus`, which are the source of truth.
+    function isClaimRevoked(address, uint256, Structs.ClaimData calldata) external pure returns (bool) {
         return false;
     }
 

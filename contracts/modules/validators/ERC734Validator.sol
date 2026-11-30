@@ -903,9 +903,13 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         emit ClaimRevoked(claimStructHash, account, caller);
     }
 
-    /// @notice True if the claim with this struct hash was revoked by the calling issuer (via
-    ///         revoke or removal).
-    function isDigestRevoked(bytes32 claimStructHash) public view returns (bool) {
+    /// @notice True if the claim was revoked by the calling issuer (via revoke or removal).
+    function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
+        external
+        view
+        returns (bool)
+    {
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         return _store().registries[msg.sender].revokedClaims[claimStructHash];
     }
 
@@ -991,8 +995,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return keccak256(abi.encode(_METADATA_TYPEHASH, _scheme, keccak256(bytes(_uri))));
     }
 
-    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaim} computes
-    ///         and {isDigestRevoked} takes. Unlike {getClaimHash} it has no domain in it, so it is
+    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaim} and
+    ///         {isClaimRevoked} compute. Unlike {getClaimHash} it has no domain in it, so it is
     ///         the same for every issuer.
     function getClaimStructHash(address _subject, uint256 _topic, Structs.ClaimData memory _data)
         public

@@ -3,6 +3,9 @@ pragma solidity ^0.8.27;
 
 import { ClaimSignerHelper } from "../../helpers/ClaimSignerHelper.sol";
 import { OnchainIDSetup } from "../../helpers/OnchainIDSetup.sol";
+import {
+    AccountERC7579Upgradeable
+} from "@openzeppelin/contracts-upgradeable/account/extensions/draft-AccountERC7579Upgradeable.sol";
 import { IClaimIssuer } from "contracts/interface/IClaimIssuer.sol";
 import { IIdentity } from "contracts/interface/IIdentity.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
@@ -22,7 +25,11 @@ contract ClaimRevocationTest is OnchainIDSetup {
         IIdentity(address(aliceIdentity)).removeClaim(aliceClaim666.id);
 
         vm.prank(claimIssuerOwner);
-        assertTrue(IClaimIssuer(address(claimIssuer)).isDigestRevoked(claimStructHash), "issuer must see it revoked");
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimRevoked(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data),
+            "issuer must see it revoked"
+        );
         assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Revoked));
     }
 
@@ -53,7 +60,7 @@ contract ClaimRevocationTest is OnchainIDSetup {
     }
 
     /// @notice The revocation is recorded under the struct hash {getClaimStructHash} returns, the
-    ///         value {isDigestRevoked} reads, and announced with it.
+    ///         value {isClaimRevoked} reads, and announced with it.
     function test_revokeClaim_marksTheStructHashRevoked() public {
         bytes32 claimStructHash = onchainidSetup.signatureValidator
             .getClaimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
@@ -67,7 +74,11 @@ contract ClaimRevocationTest is OnchainIDSetup {
         vm.startPrank(claimIssuerOwner);
         IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
 
-        assertTrue(IClaimIssuer(address(claimIssuer)).isDigestRevoked(claimStructHash), "issuer must see it revoked");
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimRevoked(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data),
+            "issuer must see it revoked"
+        );
         vm.stopPrank();
     }
 
@@ -93,10 +104,15 @@ contract ClaimRevocationTest is OnchainIDSetup {
         bytes32 digest = IIdentity(address(claimIssuer))
             .getClaimHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
 
+        bytes4 oldSelector = bytes4(keccak256("revokeClaimByDigest(bytes32)"));
+        bytes memory missingHandlerError =
+            abi.encodeWithSelector(AccountERC7579Upgradeable.ERC7579MissingFallbackHandler.selector, oldSelector);
+
         vm.prank(claimIssuerOwner);
-        (bool success,) = address(claimIssuer).call(abi.encodeWithSignature("revokeClaimByDigest(bytes32)", digest));
+        (bool success, bytes memory returnData) = address(claimIssuer).call(abi.encodeWithSelector(oldSelector, digest));
 
         assertFalse(success, "the old entry point must not succeed");
+        assertEq(returnData, missingHandlerError, "no module handles the old selector");
         assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Valid));
     }
 

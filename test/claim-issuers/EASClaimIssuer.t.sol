@@ -629,17 +629,20 @@ contract EASClaimIssuerTest is OnchainIDSetup {
         adapter.revokeClaim(address(aliceIdentity), 1, anyClaimData);
     }
 
-    /// @notice `isDigestRevoked` answers `false` instead of reverting so compliance call
-    ///         chains (`isVerified` -> `isDigestRevoked` -> `isClaimValid`) do not abort
-    ///         mid-sequence on a stateless issuer. Even for an attestation revoked on EAS
-    ///         the digest read stays `false`: revocation surfaces through `isClaimValid`,
-    ///         which is the source of truth.
-    function test_isDigestRevoked_returnsFalse() public {
-        assertFalse(adapter.isDigestRevoked(bytes32(uint256(1))));
-
+    /// @notice `isClaimRevoked` answers `false` instead of reverting, so a caller that checks
+    ///         revocation before validity does not abort on a stateless issuer. Even for an
+    ///         attestation revoked on EAS it stays `false`: revocation surfaces through
+    ///         `isClaimValid`, which is the source of truth.
+    function test_isClaimRevoked_returnsFalse() public {
         bytes32 uid = _attestValid(address(aliceIdentity));
+        Structs.ClaimData memory mirroredClaimData = _mirrorOf(uid);
+        assertFalse(adapter.isClaimRevoked(address(aliceIdentity), TOPIC, mirroredClaimData), "not revoked");
+
         _revoke(uid);
-        assertFalse(adapter.isDigestRevoked(uid), "digest read stays false even after EAS revocation");
+        assertFalse(
+            adapter.isClaimRevoked(address(aliceIdentity), TOPIC, mirroredClaimData),
+            "stays false even after EAS revocation"
+        );
         assertFalse(
             adapter.isClaimValid(IIdentity(address(aliceIdentity)), TOPIC, _encodeUid(uid), _mirrorOf(uid)),
             "isClaimValid is where the revocation shows"

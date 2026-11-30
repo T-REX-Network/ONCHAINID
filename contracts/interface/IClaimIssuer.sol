@@ -69,10 +69,16 @@ interface IClaimIssuer is IIdentity {
     function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external;
 
     /**
-     * @dev Returns true if the claim has been marked spent (revoked or removed).
-     * @param claimStructHash the claim's EIP-712 struct hash (not the digest) to check.
+     * @dev Returns true if the claim has been marked spent (revoked or removed). Like {revokeClaim},
+     *      it takes the claim itself, so a caller cannot check the digest by mistake and read false.
+     * @param _subject the identity the claim is about.
+     * @param _topic the claim topic.
+     * @param _data the claim's data, as signed.
      */
-    function isDigestRevoked(bytes32 claimStructHash) external view returns (bool);
+    function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
+        external
+        view
+        returns (bool);
 
     /**
      * @dev Add a claim to a target identity contract. Validates that the signature is
