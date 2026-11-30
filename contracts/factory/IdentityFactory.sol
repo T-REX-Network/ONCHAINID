@@ -157,9 +157,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         ///      the management guarantee in {createIdentityFor} hold, because a caller cannot
         ///      install a contract of its own and act through it.
         mapping(uint256 identityType => Structs.ModuleInstall[] modules) typeModules;
-        /// @dev Number of origin chains each gateway is trusted for in {trustedGateways}, so
-        ///      {isGateway} can answer without knowing the chain.
-        mapping(address gateway => uint256 count) trustedOriginCounts;
+        /// @dev Gateways ever trusted for any origin chain, read by {isGateway}. Never cleared:
+        ///      a former gateway staying management-grade only restricts ACTION keys further.
+        mapping(address gateway => bool known) knownGateways;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.IdentityFactory")) - 1)) & ~bytes32(uint256(0xff))
@@ -435,21 +435,16 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         restricted
     {
         require(gateway != address(0), Errors.ZeroAddress());
-        bytes32 originKey = _originKey(chainType, chainReference);
-        bool wasTrusted = _storage().trustedGateways[gateway][originKey];
-        _storage().trustedGateways[gateway][originKey] = trusted;
-        if (trusted && !wasTrusted) {
-            _storage().trustedOriginCounts[gateway] += 1;
-        }
-        if (!trusted && wasTrusted) {
-            _storage().trustedOriginCounts[gateway] -= 1;
+        _storage().trustedGateways[gateway][_originKey(chainType, chainReference)] = trusted;
+        if (trusted) {
+            _storage().knownGateways[gateway] = true;
         }
         emit TrustedGatewaySet(gateway, chainType, chainReference, trusted, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
     function isGateway(address gateway) external view returns (bool) {
-        return _storage().trustedOriginCounts[gateway] != 0;
+        return _storage().knownGateways[gateway];
     }
 
     /// @inheritdoc IIdentityFactory

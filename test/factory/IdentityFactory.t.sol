@@ -2188,26 +2188,19 @@ contract IdentityFactoryTest is OnchainIDSetup {
         assertEq(onchainidSetup.idFactory.getIdentity(aliceIdentityOnOtherChain), address(aliceIdentity));
     }
 
-    /// @notice {isGateway} is true while the gateway is trusted for at least one origin chain.
-    function test_isGateway_followsTheTrustedOrigins() public {
-        address gateway = makeAddr("gatewayForTwoOrigins");
-        bytes memory firstChainReference = _chainRef(block.chainid + 1);
-        bytes memory secondChainReference = _chainRef(block.chainid + 2);
+    /// @notice {isGateway} turns true once the gateway is trusted and stays true after it is untrusted.
+    function test_isGateway_staysTrueAfterTheGatewayIsUntrusted() public {
+        address gateway = makeAddr("formerGateway");
+        bytes memory chainReference = _chainRef(block.chainid + 1);
         assertFalse(onchainidSetup.idFactory.isGateway(gateway), "never trusted");
 
-        vm.startPrank(deployer);
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), firstChainReference, true);
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, true);
-        // Trusting the same origin twice counts it once.
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, true);
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), firstChainReference, false);
-        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "still trusted for the second origin");
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), chainReference, true);
+        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "trusted");
 
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, false);
-        // Removing an origin that is not trusted changes nothing.
-        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, false);
-        vm.stopPrank();
-        assertFalse(onchainidSetup.idFactory.isGateway(gateway), "trusted for no origin");
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), chainReference, false);
+        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "untrusted, still a gateway");
     }
 
     /// @notice Invariant behind the single-binding link rule: every single-binding

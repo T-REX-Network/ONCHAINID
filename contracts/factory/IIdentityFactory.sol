@@ -300,9 +300,10 @@ interface IIdentityFactory {
         view
         returns (bool);
 
-    /// @notice Whether a gateway is trusted for at least one origin chain. Identities read it
+    /// @notice Whether a gateway has ever been trusted for an origin chain. Identities read it
     ///         to treat a call to a gateway as management-grade: sending a message from an
-    ///         identity proposes links in its name, so an ACTION key must not do it.
+    ///         identity proposes links in its name, so an ACTION key must not do it. It stays
+    ///         true after the gateway is untrusted, which only keeps ACTION keys off it.
     function isGateway(address gateway) external view returns (bool);
 
     /// @notice Add or remove an approved ERC-7913 verifier. {linkAccount} rejects
