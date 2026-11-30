@@ -133,7 +133,8 @@ library Errors {
 
     /// @notice Reverts when a factory-deployed identity is presented as an account to link
     ///         to another identity. A factory identity always resolves to itself, so binding
-    ///         it as an account would make identity resolution ambiguous.
+    ///         it as an account would make identity resolution ambiguous. This holds for its
+    ///         address on any EVM chain, since CREATE3 gives it the same address everywhere.
     error CannotLinkFactoryIdentity(address identity);
 
     /// @notice Reverts when {revokeAccount} is called on a non-signing-entity identity

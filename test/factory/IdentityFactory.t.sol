@@ -2158,20 +2158,56 @@ contract IdentityFactoryTest is OnchainIDSetup {
     }
 
     /// @notice An identity's address on another chain cannot be linked to a different identity.
-    ///         CREATE3 gives the identity the same address there, and an ACTION key on it can
-    ///         make it send a proposal through the gateway that names an identity the attacker
-    ///         controls. The attacker's identity then settles it, and the refusal lands there.
-    function test_settlePendingCrossChainLink_RevertWhen_TheWalletIsAnIdentityOnAnotherChain() public {
+    ///         CREATE3 gives the identity the same address there, and an ACTION key on it could
+    ///         make it send a proposal that names an identity the attacker controls. The proposal
+    ///         is refused at delivery, so nothing is staged for a link that can never settle.
+    function test_crossChain_RevertWhen_TheWalletIsAnotherIdentityOnAnotherChain() public {
         uint256 otherChainId = block.chainid + 1;
         MockERC7786Gateway gateway = _deployTrustedGatewayFor(bytes2(0x0000), _chainRef(otherChainId));
         bytes memory aliceIdentityOnOtherChain = InteroperableAddress.formatEvmV1(otherChainId, address(aliceIdentity));
         bytes memory payload =
             _crossChainPayload(aliceIdentityOnOtherChain, address(bobIdentity), block.timestamp + 1 hours);
-        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(24)), aliceIdentityOnOtherChain, payload);
 
-        vm.prank(address(bobIdentity));
         vm.expectRevert(abi.encodeWithSelector(Errors.CannotLinkFactoryIdentity.selector, address(aliceIdentity)));
+        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(24)), aliceIdentityOnOtherChain, payload);
+    }
+
+    /// @notice An identity can link its own address on another chain to itself, so it can be an
+    ///         eligible holder there. Settling still needs the identity's MANAGEMENT.
+    function test_crossChain_identityLinksItsOwnAddressOnAnotherChain() public {
+        uint256 otherChainId = block.chainid + 1;
+        MockERC7786Gateway gateway = _deployTrustedGatewayFor(bytes2(0x0000), _chainRef(otherChainId));
+        bytes memory aliceIdentityOnOtherChain = InteroperableAddress.formatEvmV1(otherChainId, address(aliceIdentity));
+        bytes memory payload =
+            _crossChainPayload(aliceIdentityOnOtherChain, address(aliceIdentity), block.timestamp + 1 hours);
+        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(25)), aliceIdentityOnOtherChain, payload);
+
+        vm.prank(address(aliceIdentity));
         onchainidSetup.idFactory.settlePendingCrossChainLink(aliceIdentityOnOtherChain, true);
+
+        assertEq(onchainidSetup.idFactory.getIdentity(aliceIdentityOnOtherChain), address(aliceIdentity));
+    }
+
+    /// @notice {isGateway} is true while the gateway is trusted for at least one origin chain.
+    function test_isGateway_followsTheTrustedOrigins() public {
+        address gateway = makeAddr("gatewayForTwoOrigins");
+        bytes memory firstChainReference = _chainRef(block.chainid + 1);
+        bytes memory secondChainReference = _chainRef(block.chainid + 2);
+        assertFalse(onchainidSetup.idFactory.isGateway(gateway), "never trusted");
+
+        vm.startPrank(deployer);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), firstChainReference, true);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, true);
+        // Trusting the same origin twice counts it once.
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, true);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), firstChainReference, false);
+        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "still trusted for the second origin");
+
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, false);
+        // Removing an origin that is not trusted changes nothing.
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), secondChainReference, false);
+        vm.stopPrank();
+        assertFalse(onchainidSetup.idFactory.isGateway(gateway), "trusted for no origin");
     }
 
     /// @notice Invariant behind the single-binding link rule: every single-binding

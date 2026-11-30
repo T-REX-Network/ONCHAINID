@@ -161,7 +161,8 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
     }
 
     /// @notice Approve (or reject) a queued execution. Management-grade targets (the account, its
-    ///         factory, or the key registry) require MANAGEMENT; other external targets require ACTION.
+    ///         factory, the key registry, or a gateway the factory trusts) require MANAGEMENT;
+    ///         other external targets require ACTION.
     /// @dev    This gate is target-level (MANAGEMENT vs ACTION). Per-selector claim granularity (e.g.
     ///         addClaim needing only CLAIM_SIGNER) is handled by the claim branch in `_canAutoApprove`
     ///         and the account's fallback dispatch, not here.
@@ -179,10 +180,11 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
         require(_id >= state.firstValidId, Errors.RequestInvalidated());
         require(!execution.executed, Errors.RequestAlreadyExecuted());
 
-        // 3. Authorize the approver. A management-grade target (the account, its factory, or the
-        // key registry) needs MANAGEMENT; other external targets need ACTION. Without this, an ACTION
-        // key could approve a queued factory call (e.g. terminally revoke a wallet) or a registry
-        // call (e.g. grant itself a MANAGEMENT key), dispatched under the module's MANAGEMENT key.
+        // 3. Authorize the approver. A management-grade target (the account, its factory, the key
+        // registry, or a gateway the factory trusts) needs MANAGEMENT; other external targets need
+        // ACTION. Without this, an ACTION key could approve a queued factory call (e.g. terminally
+        // revoke a wallet), a registry call (e.g. grant itself a MANAGEMENT key) or a gateway
+        // message (a link proposal), dispatched under the module's MANAGEMENT key.
         if (IIdentityAccount(account).isManagementTarget(execution.to)) {
             require(
                 IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT),
@@ -242,8 +244,8 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
         // or removeClaim on the account directly.
         if (to == account) return false;
 
-        // A management-grade target (the factory or the key registry) never auto-approves for a
-        // non-MANAGEMENT key; MANAGEMENT already returned above.
+        // A management-grade target (the factory, the key registry, or a gateway the factory
+        // trusts) never auto-approves for a non-MANAGEMENT key; MANAGEMENT already returned above.
         if (IIdentityAccount(account).isManagementTarget(to)) return false;
 
         // External target: ACTION keys can dispatch directly.

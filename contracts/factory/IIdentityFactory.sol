@@ -287,6 +287,11 @@ interface IIdentityFactory {
     ///         {getPendingCrossChainLink} and treat entries proposed via the removed
     ///         gateway as suspect; the named identity clears one by calling
     ///         {settlePendingCrossChainLink} with `accept = false`.
+    ///
+    ///         Identities on this chain treat every gateway trusted here as management-grade
+    ///         (see {isGateway}), because a message they send proposes links in their name.
+    ///         So trust each gateway on every chain where identities live, including a chain
+    ///         that only sends proposals, or an ACTION key there can send one.
     function setTrustedGateway(address gateway, bytes2 chainType, bytes calldata chainReference, bool trusted) external;
 
     /// @notice Read whether a gateway is currently trusted for one origin chain.
@@ -294,6 +299,11 @@ interface IIdentityFactory {
         external
         view
         returns (bool);
+
+    /// @notice Whether a gateway is trusted for at least one origin chain. Identities read it
+    ///         to treat a call to a gateway as management-grade: sending a message from an
+    ///         identity proposes links in its name, so an ACTION key must not do it.
+    function isGateway(address gateway) external view returns (bool);
 
     /// @notice Add or remove an approved ERC-7913 verifier. {linkAccount} rejects
     ///         signers longer than 20 bytes whose leading verifier is not listed,

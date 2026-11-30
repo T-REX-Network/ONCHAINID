@@ -65,11 +65,12 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 ///         The account calls `validateUserOp`; this module verifies the signature, checks the
 ///         signer is a registered key, and enforces the purpose the userOp needs.
 ///
-///         Constraint: the scoping rule guards this module's own address and the factory, but
-///         it does not know about other modules. A userOp from an ACTION signer that calls
-///         `execute(someModule, ...)` reads as an external target here, so it validates. The
-///         account then refuses to dispatch it ({SmartAccount-_authorizeCall} blocks every call
-///         to an ERC-7579 module that is not a self-call), so the module is never reached.
+///         Constraint: the scoping rule guards this module's own address, the factory and the
+///         gateways the factory trusts, but it does not know about other modules. A userOp from
+///         an ACTION signer that calls `execute(someModule, ...)` reads as an external target
+///         here, so it validates. The account then refuses to dispatch it
+///         ({SmartAccount-_authorizeCall} blocks every call to an ERC-7579 module that is not a
+///         self-call), so the module is never reached.
 ///
 /// @dev userOp signature wire format: `abi.encode(bytes signer, bytes signature)`, where
 ///      `signer` is ERC-7913 (20 bytes = EOA/1271, longer = `verifier(20) || key`). Storage is
@@ -546,6 +547,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      {_scopeAllows}, and ACTION was already required there, so this only decides targets:
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
+    ///        a gateway the factory trusts    -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
     function _targetAllowed(address account, address target) private view returns (bool) {
@@ -563,6 +565,12 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // The factory is an external target, so without this an ACTION key could, for example,
         // terminally revoke one of the identity's wallets. MANAGEMENT already passed, so reject.
         if (target == address(factory)) return false;
+
+        // Gateway-guard: a message the account sends through a gateway carries the account as
+        // its authenticated sender, and the factory on another chain takes that as the wallet's
+        // consent to a link. So it is management-grade. Reading the factory here is fine under
+        // ERC-7562 because identities that send user ops are staked (see the README).
+        if (factory.isGateway(target)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
         // call (addKey, addClaim, etc.) needs MANAGEMENT, which already passed in _scopeAllows, so

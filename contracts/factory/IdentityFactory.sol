@@ -157,6 +157,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         ///      the management guarantee in {createIdentityFor} hold, because a caller cannot
         ///      install a contract of its own and act through it.
         mapping(uint256 identityType => Structs.ModuleInstall[] modules) typeModules;
+        /// @dev Number of origin chains each gateway is trusted for in {trustedGateways}, so
+        ///      {isGateway} can answer without knowing the chain.
+        mapping(address gateway => uint256 count) trustedOriginCounts;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.IdentityFactory")) - 1)) & ~bytes32(uint256(0xff))
@@ -432,8 +435,21 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         restricted
     {
         require(gateway != address(0), Errors.ZeroAddress());
-        _storage().trustedGateways[gateway][_originKey(chainType, chainReference)] = trusted;
+        bytes32 originKey = _originKey(chainType, chainReference);
+        bool wasTrusted = _storage().trustedGateways[gateway][originKey];
+        _storage().trustedGateways[gateway][originKey] = trusted;
+        if (trusted && !wasTrusted) {
+            _storage().trustedOriginCounts[gateway] += 1;
+        }
+        if (!trusted && wasTrusted) {
+            _storage().trustedOriginCounts[gateway] -= 1;
+        }
         emit TrustedGatewaySet(gateway, chainType, chainReference, trusted, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function isGateway(address gateway) external view returns (bool) {
+        return _storage().trustedOriginCounts[gateway] != 0;
     }
 
     /// @inheritdoc IIdentityFactory
@@ -537,6 +553,10 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
         require(block.timestamp <= expiry, Errors.PendingCrossChainLinkExpired(expiry));
         require(_storage().identityTypes[identity] != 0, Errors.NotFactoryIdentity(identity));
+
+        // Fails at delivery what the confirm step would refuse anyway, so no proposal is staged
+        // and announced for a link that can never settle.
+        _requireWalletIsNotAnotherIdentity(walletEnvelope, identity);
 
         // The canonical key collapses padded variants of the envelope, so a linked
         // or revoked wallet cannot be re-proposed under a different encoding.
@@ -772,18 +792,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // This parses too, so a raw byte string can never become an enumerable record.
         account = _canonicalEnvelope(account);
 
-        // The wallet being linked must not itself be an identity deployed by this factory
-        // (nonzero type record). Such an address already resolves to itself (see
-        // {getIdentity}), so linking it as a wallet of another identity would give one
-        // address two resolutions. Every link path funnels through here (deploy
-        // auto-link, linkAccount, cross-chain confirm), so that state is unreachable.
-        // The rule holds for an EVM wallet on any chain: CREATE3 gives an identity the same
-        // address on every chain, and on another chain its ACTION keys can make it send a
-        // cross-chain proposal that names an identity they control.
-        (bool isEvm,, address addr) = InteroperableAddress.tryParseEvmV1(account);
-        if (isEvm) {
-            require(_storage().identityTypes[addr] == 0, Errors.CannotLinkFactoryIdentity(addr));
-        }
+        // Every link path funnels through here (deploy auto-link, linkAccount, cross-chain
+        // confirm), so this rule holds for all of them.
+        _requireWalletIsNotAnotherIdentity(account, identity);
 
         // A single-binding identity takes exactly one account: the first, which is
         // the factory's auto-link at deploy. Anything after that would break the
@@ -815,6 +826,23 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         }
 
         emit AccountLinked(account, identity, caller);
+    }
+
+    /// @dev The wallet must not be an identity deployed by this factory (nonzero type record),
+    ///      on any EVM chain. Such an address already resolves to itself (see {getIdentity}),
+    ///      so linking it to another identity would give it two resolutions. CREATE3 gives an
+    ///      identity the same address on every chain. One exception: an identity may link its
+    ///      own address on another chain to itself, which settling still gates on its MANAGEMENT.
+    ///      This check only sees identities with a record here. An identity created on another
+    ///      chain only is covered on its own chain, where the gateways are management-grade.
+    function _requireWalletIsNotAnotherIdentity(bytes memory account, address identity) private view {
+        (bool isEvm, uint256 chainId, address walletAddress) = InteroperableAddress.tryParseEvmV1(account);
+        bool walletIsAFactoryIdentity = isEvm && _storage().identityTypes[walletAddress] != 0;
+        bool walletIsThisIdentityOnAnotherChain = walletAddress == identity && chainId != block.chainid;
+        require(
+            !walletIsAFactoryIdentity || walletIsThisIdentityOnAnotherChain,
+            Errors.CannotLinkFactoryIdentity(walletAddress)
+        );
     }
 
     /// @dev Revoke rule. Flips status to Revoked and drops the wallet from the active
