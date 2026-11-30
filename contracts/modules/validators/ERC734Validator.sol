@@ -964,18 +964,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             Errors.InvalidClaim()
         );
 
-        // The holder keeps one claim per issuer and topic, so the new claim replaces the old one
-        // there. The old one is still signed and unexpired, so without a revocation the holder
-        // could add it back, or serve it from its own claim handler.
-        AccountRegistry storage issuerRegistry = _store().registries[account];
-        bytes32 claimStructHash = _getClaimStructHash(address(_identity), _topic, _data);
-        bytes32 replacedClaimStructHash = issuerRegistry.lastClaimAddedTo[address(_identity)][_topic];
-        bool replacesAnotherClaim = replacedClaimStructHash != bytes32(0) && replacedClaimStructHash != claimStructHash;
-        if (replacesAnotherClaim && !issuerRegistry.revokedClaims[replacedClaimStructHash]) {
-            issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
-            emit ClaimRevoked(replacedClaimStructHash, account, caller);
-        }
-        issuerRegistry.lastClaimAddedTo[address(_identity)][_topic] = claimStructHash;
+        // The new claim replaces the old one on the holder, so revoke the old one.
+        _revokeReplacedClaim(account, caller, address(_identity), _topic, _data);
 
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,
@@ -1058,6 +1048,35 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             abi.encode(_CLAIM_DATA_TYPEHASH, data.issuedAt, data.validUntil, data.metadataHash, keccak256(data.payload))
         );
         return keccak256(abi.encode(_CLAIM_TYPEHASH, topic, subject, dataHash));
+    }
+
+    /// @dev Revokes the claim this issuer last added to `subject` under `topic`.
+    function _revokeReplacedClaim(
+        address account,
+        address caller,
+        address subject,
+        uint256 topic,
+        Structs.ClaimData calldata data
+    ) private {
+        AccountRegistry storage issuerRegistry = _store().registries[account];
+        bytes32 newClaimStructHash = _getClaimStructHash(subject, topic, data);
+
+        // The claim this issuer last added to the subject under this topic, if any.
+        bytes32 replacedClaimStructHash = issuerRegistry.lastClaimAddedTo[subject][topic];
+
+        // Remember the new claim, so the next replacement revokes it.
+        issuerRegistry.lastClaimAddedTo[subject][topic] = newClaimStructHash;
+
+        // First claim, or the same claim added again: nothing is replaced.
+        if (replacedClaimStructHash == bytes32(0)) return;
+        if (replacedClaimStructHash == newClaimStructHash) return;
+
+        // Already revoked by the issuer: nothing to do.
+        if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
+
+        // The old claim is still signed and unexpired, so without this the holder could add it back.
+        issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
+        emit ClaimRevoked(replacedClaimStructHash, account, caller);
     }
 
     /// @dev Detailed claim validity. Checks are ordered cheapest first: time bounds, revoked
