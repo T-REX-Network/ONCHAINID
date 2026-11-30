@@ -92,13 +92,15 @@ The factory offers two entry points:
 
 Each identity type must be registered by an admin before it can be used, and access is controlled with OpenZeppelin's `AccessManager`.
 
-**Cross-chain links.** A wallet on another chain links to an identity by sending a proposal through an ERC-7786 gateway the factory trusts; the named identity then accepts it. An identity's address is never linked as a wallet of a different identity, on any chain. The factory refuses it when it knows the identity, but an identity created on another chain only has no record here. That case is stopped on the identity's own chain: a call from an identity to a gateway its factory trusts needs MANAGEMENT, because the message proposes links in the identity's name. So trust each gateway on every chain where identities live, including a chain that only sends proposals.
+**Cross-chain links.** A wallet on another chain links to an identity by sending a proposal through an ERC-7786 gateway the factory trusts; the named identity then accepts it. An identity's address is never linked as a wallet of a different identity, on any chain. The factory refuses it when it knows the identity, but an identity created on another chain only has no record here. That case is stopped on the identity's own chain: a call from an identity to a gateway needs MANAGEMENT, because the message proposes links in the identity's name. A gateway counts when its factory trusts it for receiving (`setTrustedGateway`) or lists it for sending (`setOutboundGateway`). So list every gateway identities send through with `setOutboundGateway` on every chain where identities live, including a send-only chain, and add a new gateway there before removing the old one.
 
 ### Upgrading identities
 
 All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is not upgradeable: an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
 
 **Deployments made before this check must not be upgraded to the current implementation.** Their registry has older `addKey` / `removeKey` signatures, so every key write would revert, and their factory does not have the check that would refuse the upgrade. Use a new deployment of the full stack instead.
+
+The same holds for a factory without `isGateway`. The factory is not upgradeable, and the implementation asks it whether a target is a gateway on every executor call below MANAGEMENT, so those calls would revert. Deploy the full stack again rather than upgrading such a beacon.
 
 ## ERC-1271 signatures
 

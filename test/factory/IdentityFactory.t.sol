@@ -11,6 +11,7 @@ import { MockERC7913PermissiveVerifier } from "../mocks/MockERC7913PermissiveVer
 import { MockLyingERC734Getter } from "../mocks/MockLyingERC734Getter.sol";
 import { Constants } from "../utils/Constants.sol";
 import { AccessManager } from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import { IAccessManaged } from "@openzeppelin/contracts/access/manager/IAccessManaged.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
 import {
     MODULE_TYPE_EXECUTOR,
@@ -2201,6 +2202,40 @@ contract IdentityFactoryTest is OnchainIDSetup {
         vm.prank(deployer);
         onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), chainReference, false);
         assertTrue(onchainidSetup.idFactory.isGateway(gateway), "untrusted, still a gateway");
+    }
+
+    /// @notice An outbound gateway is management-grade for identities, without opening
+    ///         {receiveMessage} for any origin.
+    function test_setOutboundGateway_makesTheGatewayManagementGradeWithoutTrustingIt() public {
+        address sendSideGateway = makeAddr("sendSideGateway");
+        bytes memory chainReference = _chainRef(block.chainid + 1);
+
+        vm.expectEmit(address(onchainidSetup.idFactory));
+        emit IIdentityFactory.OutboundGatewaySet(sendSideGateway, true, deployer);
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setOutboundGateway(sendSideGateway, true);
+
+        assertTrue(onchainidSetup.idFactory.isGateway(sendSideGateway), "outbound gateway");
+        assertFalse(
+            onchainidSetup.idFactory.isTrustedGateway(sendSideGateway, bytes2(0x0000), chainReference),
+            "not trusted for receiving"
+        );
+
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setOutboundGateway(sendSideGateway, false);
+        assertFalse(onchainidSetup.idFactory.isGateway(sendSideGateway), "removed");
+    }
+
+    function test_setOutboundGateway_RevertWhen_TheCallerIsNotTheAdmin() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, alice));
+        onchainidSetup.idFactory.setOutboundGateway(makeAddr("sendSideGateway"), true);
+    }
+
+    function test_setOutboundGateway_RevertWhen_TheGatewayIsZero() public {
+        vm.prank(deployer);
+        vm.expectRevert(Errors.ZeroAddress.selector);
+        onchainidSetup.idFactory.setOutboundGateway(address(0), true);
     }
 
     /// @notice Invariant behind the single-binding link rule: every single-binding

@@ -9,6 +9,7 @@ import { IAccount, PackedUserOperation } from "@openzeppelin/contracts/interface
 import { IERC7579Execution } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import { InteroperableAddress } from "@openzeppelin/contracts/utils/draft-InteroperableAddress.sol";
 import { Identity } from "contracts/Identity.sol";
+import { IIdentityFactory } from "contracts/factory/IIdentityFactory.sol";
 import { IdentityFactory } from "contracts/factory/IdentityFactory.sol";
 import { IKeyExecutor } from "contracts/interface/IKeyExecutor.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
@@ -80,8 +81,8 @@ contract CrossChainLinkFromSourceChainIdentityTest is OnchainIDSetup {
         gateway = new MockTwoSidedERC7786Gateway();
         vm.startPrank(deployer);
         homeFactory.setTrustedGateway(address(gateway), bytes2(0x0000), _chainReference(SOURCE_CHAIN), true);
-        sourceChainStack.idFactory
-            .setTrustedGateway(address(gateway), bytes2(0x0000), _chainReference(HOME_CHAIN), true);
+        // The source chain only sends through the gateway, so it is listed as outbound there.
+        sourceChainStack.idFactory.setOutboundGateway(address(gateway), true);
         vm.stopPrank();
     }
 
@@ -115,19 +116,22 @@ contract CrossChainLinkFromSourceChainIdentityTest is OnchainIDSetup {
         assertEq(_validate(callData), ERC4337Utils.SIG_VALIDATION_FAILED);
     }
 
-    /// @notice A MANAGEMENT key still sends messages through the gateway.
+    /// @notice A MANAGEMENT key still sends messages through the gateway, without the account
+    ///         asking the factory whether the target is a gateway.
     function test_execute_managementKeySendsAMessageThroughAGateway() public {
         vm.chainId(SOURCE_CHAIN);
+        bytes memory isGatewayCall = abi.encodeCall(IIdentityFactory.isGateway, (address(gateway)));
+        vm.expectCall(address(sourceChainStack.idFactory), isGatewayCall, 0);
         vm.prank(identityOwner);
         IKeyExecutor(address(sourceOnlyIdentity)).execute(address(gateway), 0, _proposalCall());
 
         assertEq(gateway.messageCount(), 1, "the message was sent");
     }
 
-    /// @notice The gateway counts as management-grade because its factory trusts it.
-    function test_isManagementTarget_coversTheGatewaysTheFactoryTrusts() public {
-        assertTrue(sourceOnlyIdentity.isManagementTarget(address(gateway)), "trusted gateway");
-        assertFalse(sourceOnlyIdentity.isManagementTarget(makeAddr("untrustedGateway")), "untrusted gateway");
+    /// @notice The gateway counts as management-grade because its factory lists it as outbound.
+    function test_isManagementTarget_coversTheOutboundGateways() public {
+        assertTrue(sourceOnlyIdentity.isManagementTarget(address(gateway)), "outbound gateway");
+        assertFalse(sourceOnlyIdentity.isManagementTarget(makeAddr("unlistedGateway")), "unlisted gateway");
     }
 
     // ---- helpers ---------------------------------------------------------------------------

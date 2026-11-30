@@ -160,6 +160,8 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         /// @dev Gateways ever trusted for any origin chain, read by {isGateway}. Never cleared:
         ///      a former gateway staying management-grade only restricts ACTION keys further.
         mapping(address gateway => bool known) knownGateways;
+        /// @dev Gateways identities on this chain send through, set by {setOutboundGateway}.
+        mapping(address gateway => bool isOutbound) outboundGateways;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.IdentityFactory")) - 1)) & ~bytes32(uint256(0xff))
@@ -443,7 +445,18 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     }
 
     /// @inheritdoc IIdentityFactory
+    function setOutboundGateway(address gateway, bool isOutbound) external restricted {
+        require(gateway != address(0), Errors.ZeroAddress());
+        _storage().outboundGateways[gateway] = isOutbound;
+        emit OutboundGatewaySet(gateway, isOutbound, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
     function isGateway(address gateway) external view returns (bool) {
+        // A gateway identities on this chain send through.
+        if (_storage().outboundGateways[gateway]) return true;
+
+        // A gateway this chain ever received through.
         return _storage().knownGateways[gateway];
     }
 

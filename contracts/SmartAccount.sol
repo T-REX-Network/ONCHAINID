@@ -268,8 +268,12 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     ///      The factory is management-grade because its wallet-binding calls (linkAccount,
     ///      revokeAccount, settlePendingCrossChainLink) change the identity's own bindings.
     function _isKeyAuthorizedToCallTarget(bytes32 keyHash, address target) private view returns (bool) {
-        uint256 requiredPurpose = isManagementTarget(target) ? KeyPurposes.MANAGEMENT : KeyPurposes.ACTION;
-        return _moduleKeyHasPurpose(keyHash, requiredPurpose);
+        // MANAGEMENT may call any target, so the factory is not asked.
+        if (_moduleKeyHasPurpose(keyHash, KeyPurposes.MANAGEMENT)) return true;
+
+        // Below MANAGEMENT, only ACTION, and never on a management-grade target.
+        if (isManagementTarget(target)) return false;
+        return _moduleKeyHasPurpose(keyHash, KeyPurposes.ACTION);
     }
 
     /// @notice Whether a call to `target` needs MANAGEMENT rather than ACTION. Management-grade

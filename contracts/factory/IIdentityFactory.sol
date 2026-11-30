@@ -137,6 +137,9 @@ interface IIdentityFactory {
         address indexed gateway, bytes2 chainType, bytes chainReference, bool trusted, address caller
     );
 
+    /// @notice Emitted when admin adds or removes a gateway identities on this chain send through.
+    event OutboundGatewaySet(address indexed gateway, bool isOutbound, address caller);
+
     /// @notice Emitted when admin adds or removes an approved ERC-7913 verifier.
     event TrustedVerifierSet(address indexed verifier, bool trusted, address caller);
 
@@ -288,10 +291,9 @@ interface IIdentityFactory {
     ///         gateway as suspect; the named identity clears one by calling
     ///         {settlePendingCrossChainLink} with `accept = false`.
     ///
-    ///         Identities on this chain treat every gateway trusted here as management-grade
-    ///         (see {isGateway}), because a message they send proposes links in their name.
-    ///         So trust each gateway on every chain where identities live, including a chain
-    ///         that only sends proposals, or an ACTION key there can send one.
+    ///         A gateway trusted here is also management-grade for identities on this chain
+    ///         (see {isGateway}). A gateway they only send through is listed with
+    ///         {setOutboundGateway} instead.
     function setTrustedGateway(address gateway, bytes2 chainType, bytes calldata chainReference, bool trusted) external;
 
     /// @notice Read whether a gateway is currently trusted for one origin chain.
@@ -300,10 +302,17 @@ interface IIdentityFactory {
         view
         returns (bool);
 
-    /// @notice Whether a gateway has ever been trusted for an origin chain. Identities read it
-    ///         to treat a call to a gateway as management-grade: sending a message from an
-    ///         identity proposes links in its name, so an ACTION key must not do it. It stays
-    ///         true after the gateway is untrusted, which only keeps ACTION keys off it.
+    /// @notice Add or remove a gateway identities on this chain send messages through. A message
+    ///         an identity sends proposes wallet links in its name, so a call to the gateway needs
+    ///         MANAGEMENT. List every such gateway on every chain where identities live, including
+    ///         a send-only chain, a send-side contract separate from the receiving one, and a new
+    ///         gateway before the old one is removed. Does not open {receiveMessage}.
+    ///         `restricted` via the AM.
+    function setOutboundGateway(address gateway, bool isOutbound) external;
+
+    /// @notice Whether a call to `gateway` from an identity needs MANAGEMENT: it is listed with
+    ///         {setOutboundGateway}, or was ever trusted with {setTrustedGateway}. The second
+    ///         stays true after the gateway is untrusted, which only keeps ACTION keys off it.
     function isGateway(address gateway) external view returns (bool);
 
     /// @notice Add or remove an approved ERC-7913 verifier. {linkAccount} rejects
