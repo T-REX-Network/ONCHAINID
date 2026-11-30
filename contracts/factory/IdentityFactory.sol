@@ -823,17 +823,17 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         emit AccountLinked(account, identity, caller);
     }
 
-    /// @dev The wallet must not be an identity deployed by this factory (nonzero type record),
-    ///      on any EVM chain. Such an address already resolves to itself (see {getIdentity}),
-    ///      so linking it to another identity would give it two resolutions. CREATE3 gives an
-    ///      identity the same address on every chain. One exception: an identity may link its
-    ///      own address on another chain to itself, which settling still gates on its MANAGEMENT.
-    ///      This check only sees identities with a record here. An identity created on another
-    ///      chain only is covered on its own chain, where the gateways are management-grade.
+    /// @dev Refuses linking a factory identity as a wallet of another identity.
     function _requireWalletIsNotAnotherIdentity(bytes memory account, address identity) private view {
         (bool isEvm, uint256 chainId, address walletAddress) = InteroperableAddress.tryParseEvmV1(account);
+
+        // CREATE3 gives an identity the same address on every chain, so the chain id is ignored.
         bool walletIsAFactoryIdentity = isEvm && _storage().identityTypes[walletAddress] != 0;
+
+        // An identity may link its own address on another chain to itself.
         bool walletIsThisIdentityOnAnotherChain = walletAddress == identity && chainId != block.chainid;
+
+        // An identity already resolves to itself, so a second link would make it ambiguous.
         require(
             !walletIsAFactoryIdentity || walletIsThisIdentityOnAnotherChain,
             Errors.CannotLinkFactoryIdentity(walletAddress)
