@@ -182,8 +182,9 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
 
         // 3. Authorize the approver. A management-grade target (the account, its factory, the key
         // registry, or the EntryPoint) needs MANAGEMENT; other external targets need ACTION.
-        // Without this, an ACTION key could approve a queued factory call (e.g. terminally revoke a wallet) or a registry
-        // call (e.g. grant itself a MANAGEMENT key), dispatched under the module's MANAGEMENT key.
+        // Without this, an ACTION key could approve a queued factory call (e.g. terminally revoke a
+        // wallet) or a registry call (e.g. grant itself a MANAGEMENT key), dispatched under the
+        // module's MANAGEMENT key.
         if (IIdentityAccount(account).isManagementTarget(execution.to)) {
             require(
                 IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT),

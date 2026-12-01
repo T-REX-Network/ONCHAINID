@@ -27,9 +27,10 @@ import { Structs } from "contracts/storage/Structs.sol";
 ///         targets as such: the user-op validator (ERC734Validator._targetAllowed), auto-approval
 ///         (_canAutoApprove), and {approve}. Management-grade targets are the account itself, its
 ///         factory (wallet-binding calls), the key registry (addKey/removeKey rewrite the
-///         account's own key set), and the EntryPoint (the account's deposit, stake and nonces). Before the fix, `approve` and `_canAutoApprove` authorized every
-///         non-self external target with ACTION, so an ACTION key could push a queued `revokeAccount`
-///         (terminal) or an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
+///         account's own key set), and the EntryPoint (the account's deposit, stake and nonces).
+///         Before the fix, `approve` and `_canAutoApprove` authorized every non-self external
+///         target with ACTION, so an ACTION key could push a queued `revokeAccount` (terminal) or
+///         an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
 contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
 
     /// @dev alice's own management wallet, ERC-7913 EVM envelope, as linked by `createIdentityFor`.
