@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Breaking changes
 
 - `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. The read side follows: `isDigestRevoked(bytes32)` is replaced by `isClaimRevoked(subject, topic, data)`, so checking the digest can no longer read `false` for a revoked claim. Module bundles route the new selectors instead of the old ones.
+- `ClaimRevoked` now carries the claim's `subject` (indexed) and `topic`, so an indexer can tell which identity a revocation is about without recomputing struct hashes: `ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller)`.
 
 ## [3.1.0]
 

@@ -60,7 +60,7 @@ contract ClaimRevocationTest is OnchainIDSetup {
     }
 
     /// @notice The revocation is recorded under the struct hash {getClaimStructHash} returns, the
-    ///         value {isClaimRevoked} reads, and announced with it.
+    ///         value {isClaimRevoked} reads, and announced with it, the subject and the topic.
     function test_revokeClaim_marksTheStructHashRevoked() public {
         bytes32 claimStructHash = onchainidSetup.signatureValidator
             .getClaimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
@@ -70,7 +70,9 @@ contract ClaimRevocationTest is OnchainIDSetup {
         );
 
         vm.expectEmit(address(onchainidSetup.signatureValidator));
-        emit ERC734Validator.ClaimRevoked(claimStructHash, address(claimIssuer), claimIssuerOwner);
+        emit ERC734Validator.ClaimRevoked(
+            claimStructHash, address(claimIssuer), address(aliceIdentity), aliceClaim666.topic, claimIssuerOwner
+        );
         vm.startPrank(claimIssuerOwner);
         IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
 

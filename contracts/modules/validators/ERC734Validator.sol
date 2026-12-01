@@ -177,7 +177,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
 
     /// @notice Emitted when a claim is marked revoked by the issuer. Holder-side removals
     ///         emit `ClaimRemoved` (from IERC735) instead.
-    event ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address caller);
+    event ClaimRevoked(
+        bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller
+    );
 
     /// @notice Emitted when `addClaimTo` successfully writes a claim to another identity.
     event ClaimAddedTo(
@@ -900,7 +902,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         require(!_store().registries[account].revokedClaims[claimStructHash], Errors.ClaimAlreadyRevoked());
 
         _store().registries[account].revokedClaims[claimStructHash] = true;
-        emit ClaimRevoked(claimStructHash, account, caller);
+        emit ClaimRevoked(claimStructHash, account, _subject, _topic, caller);
     }
 
     /// @notice True if the claim was revoked by the calling issuer (via revoke or removal).

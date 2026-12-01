@@ -44,7 +44,9 @@ interface IClaimIssuer is IIdentity {
      *      The same claim may also be marked spent by `removeClaim` on the
      *      holder side; that path emits `ClaimRemoved` (see IERC735) instead.
      */
-    event ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address caller);
+    event ClaimRevoked(
+        bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller
+    );
 
     /**
      * @dev Emitted when a claim is successfully added to an identity contract by this claim issuer.
@@ -59,7 +61,7 @@ interface IClaimIssuer is IIdentity {
     event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
 
     /**
-     * @dev Mark a claim this issuer signed as spent. Canonical revocation entry point. The claim's
+     * @dev Mark a claim from this issuer as spent. The claim does not need to be signed or added yet. Canonical revocation entry point. The claim's
      *      EIP-712 struct hash, which revocations are keyed on, is computed from the claim itself,
      *      so a caller cannot pass the digest by mistake and revoke nothing.
      * @param _subject the identity the claim is about.
