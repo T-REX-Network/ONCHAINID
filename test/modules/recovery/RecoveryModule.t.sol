@@ -849,6 +849,7 @@ contract RecoveryModuleTest is OnchainIDSetup {
         bool uninstalled = false;
         for (uint256 gasLimit = 50_000; !uninstalled && gasLimit < 2_000_000; gasLimit += 1000) {
             uint256 snapshotId = vm.snapshotState();
+            vm.cool(address(largeRecovery)); // cold storage, as in a real transaction
             vm.prank(alice);
             (uninstalled,) = address(aliceIdentity).call{ gas: gasLimit }(uninstallCall);
             if (!uninstalled) vm.revertToState(snapshotId);

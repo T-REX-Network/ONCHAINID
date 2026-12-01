@@ -235,8 +235,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     }
 
     /// @dev No-op by design: the registry is durable (see {onInstall}), so nothing may depend on
-    ///      this hook running. Uninstalling leaves the keys in place, which is intended: the enshrined registry
-    ///      keeps serving the account's ERC-734 reads whether or not this module is installed.
+    ///      this hook running. Uninstalling leaves the keys in place, which is intended: the
+    ///      enshrined registry keeps serving the account's ERC-734 reads whether or not this
+    ///      module is installed.
     function onUninstall(
         bytes calldata /* data */
     )
