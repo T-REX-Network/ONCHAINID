@@ -59,9 +59,8 @@ contract UserOpPurposeTest is OnchainIDSetup {
 
     // ---- the EntryPoint --------------------------------------------------------------------
 
-    /// @notice The EntryPoint keeps the identity's deposit, stake and nonces, so a call to it is
-    ///         management-grade. An ACTION key could otherwise withdraw them, or burn the nonce
-    ///         of a user op a MANAGEMENT key signed.
+    /// @notice The EntryPoint keeps the identity's deposit and stake, so a call to it is
+    ///         management-grade. An ACTION key could otherwise withdraw or lock them.
     function test_actionKey_cannotSendAUserOpThatCallsTheEntryPoint() public {
         assertEq(_validate(davidPk, david, _singleCall(ENTRY_POINT)), ERC4337Utils.SIG_VALIDATION_FAILED);
     }

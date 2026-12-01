@@ -275,13 +275,13 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     ///         targets are the account itself, its factory (whose wallet-binding calls change the
     ///         identity's own bindings), the enshrined key registry (whose addKey/removeKey run
     ///         under the account and rewrite its own key set), and the EntryPoint (which keeps the
-    ///         account's gas deposit, stake and user-operation nonces). Read by executor modules
-    ///         (e.g. {KeyApprovalModule}) so they match this dispatch guard.
+    ///         account's gas deposit and stake). Read by executor modules (e.g.
+    ///         {KeyApprovalModule}) so they match this dispatch guard.
     /// @dev Target-level only (MANAGEMENT vs ACTION); it does not resolve per-selector granularity,
     ///      so callers that host selector-specific purposes handle those separately.
-    /// @dev {ERC734Validator} keeps its own copy instead: calling the account during ERC-4337
-    ///      validation would break ERC-7562 bundler rules. It self-guards the registry there via
-    ///      `target == address(this)`.
+    /// @dev {ERC734Validator} keeps its own copy to avoid a call per user op; {IdentityFactory}
+    ///      refuses an implementation whose `entryPoint()` differs from the constant it uses. It
+    ///      self-guards the registry there via `target == address(this)`.
     function isManagementTarget(address target) public view returns (bool) {
         // OZ aliases target 0 to the account before dispatch; match that so the checks agree.
         if (target == address(0)) target = address(this);

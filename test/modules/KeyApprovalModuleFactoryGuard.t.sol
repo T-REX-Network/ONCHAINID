@@ -27,7 +27,7 @@ import { Structs } from "contracts/storage/Structs.sol";
 ///         targets as such: the user-op validator (ERC734Validator._targetAllowed), auto-approval
 ///         (_canAutoApprove), and {approve}. Management-grade targets are the account itself, its
 ///         factory (wallet-binding calls), the key registry (addKey/removeKey rewrite the
-///         account's own key set), and the EntryPoint (the account's deposit, stake and nonces).
+///         account's own key set), and the EntryPoint (the account's deposit and stake).
 ///         Before the fix, `approve` and `_canAutoApprove` authorized every non-self external
 ///         target with ACTION, so an ACTION key could push a queued `revokeAccount` (terminal) or
 ///         an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
@@ -114,7 +114,7 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
         assertTrue(aliceIdentity.isManagementTarget(registry), "registry must be management-grade");
     }
 
-    /// @notice The EntryPoint keeps the account's deposit, stake and nonces, so it is
+    /// @notice The EntryPoint keeps the account's deposit and stake, so it is
     ///         management-grade like the factory and the registry.
     function test_isManagementTarget_coversEntryPoint() public view {
         address entryPoint = address(aliceIdentity.entryPoint());
