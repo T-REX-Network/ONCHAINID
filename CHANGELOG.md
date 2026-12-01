@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Adding a claim that replaces a different claim from the same issuer and topic revokes the replaced claim on the issuer's set, as removing it already did, so the holder cannot put it back. An issuer that revokes the old claim after adding its replacement now gets `ClaimAlreadyRevoked`; revoke first, or skip the explicit revocation.
+
 ## [3.1.0]
 
 Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted claim issuers, factory identity records and paged registry views. The key registry now reports the interface an implementation needs (see `IKeyRegistry` below), and a 3.0.0 deployment has no such check, so do not upgrade a 3.0.0 deployment to this release: deploy the full stack again.

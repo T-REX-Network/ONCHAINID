@@ -14,6 +14,7 @@ import { KeyTypes } from "contracts/libraries/KeyTypes.sol";
 import { ERC734Validator } from "contracts/modules/validators/ERC734Validator.sol";
 import { ReputationRegistry } from "contracts/reputation/ReputationRegistry.sol";
 import { Structs } from "contracts/storage/Structs.sol";
+import { Vm } from "forge-std/Vm.sol";
 
 /// @title Trusted-issuer claim tests
 /// @dev Exercises the trusted-issuer path of `addClaim` / `removeClaim`. A claim issuer
@@ -421,7 +422,7 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
         vm.expectEmit(address(onchainidSetup.signatureValidator));
-        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), claimIssuerOwner);
+        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), address(claimIssuer));
         _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
 
         IClaimIssuer issuer = IClaimIssuer(address(claimIssuer));
@@ -471,6 +472,70 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         assertTrue(
             IClaimIssuer(address(claimIssuer))
                 .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, signature, data)
+        );
+    }
+
+    /// @notice A claim the holder added itself is revoked too when the issuer replaces it, since
+    ///         the revocation follows the claim the holder stores, not the issuer's last write.
+    function test_addClaimTo_revokesAClaimTheHolderAddedItself() public {
+        (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        vm.prank(alice);
+        IERC735(address(aliceIdentity))
+            .addClaim(FRESH_TOPIC, scheme, address(claimIssuer), firstSig, firstData, "ipfs://v1");
+
+        (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
+        _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
+
+        assertFalse(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, firstSig, firstData),
+            "the claim the holder added is revoked"
+        );
+    }
+
+    /// @notice Replacing a claim the issuer already revoked announces no second revocation.
+    function test_addClaimTo_replacingARevokedClaim_emitsNoSecondRevocation() public {
+        (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
+        bytes32 firstClaimStructHash =
+            onchainidSetup.signatureValidator.getClaimStructHash(address(aliceIdentity), FRESH_TOPIC, firstData);
+        vm.prank(claimIssuerOwner);
+        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(firstClaimStructHash);
+
+        (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
+        vm.recordLogs();
+        _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
+
+        assertEq(_countClaimRevokedLogs(), 0, "no second ClaimRevoked");
+    }
+
+    /// @notice Claims from the same issuer on another topic or another subject are left alone.
+    function test_addClaimTo_leavesOtherTopicsAndSubjectsAlone() public {
+        uint256 otherTopic = FRESH_TOPIC + 1;
+        (uint256 scheme,, bytes memory signature, Structs.ClaimData memory data) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, signature, data, "ipfs://v1");
+
+        // A claim on another topic of the same subject.
+        (uint256 otherTopicScheme,, bytes memory otherTopicSig, Structs.ClaimData memory otherTopicData) =
+            _buildSignedClaim(address(aliceIdentity), address(claimIssuer), otherTopic);
+        _addClaimToAlice(otherTopic, otherTopicScheme, otherTopicSig, otherTopicData, "");
+
+        // A claim on the same topic of another subject.
+        (uint256 bobScheme,, bytes memory bobSig, Structs.ClaimData memory bobData) =
+            _buildSignedClaim(address(bobIdentity), address(claimIssuer), FRESH_TOPIC);
+        vm.prank(claimIssuerOwner);
+        IClaimIssuer(address(claimIssuer))
+            .addClaimTo(FRESH_TOPIC, bobScheme, bobSig, bobData, "", IIdentity(address(bobIdentity)));
+
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, signature, data),
+            "the first claim is still valid"
         );
     }
 
@@ -524,6 +589,15 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         vm.prank(claimIssuerOwner);
         IClaimIssuer(address(claimIssuer))
             .addClaimTo(topic, scheme, signature, data, uri, IIdentity(address(aliceIdentity)));
+    }
+
+    /// @dev Number of ClaimRevoked events in the logs recorded since `vm.recordLogs()`.
+    function _countClaimRevokedLogs() internal returns (uint256 claimRevokedCount) {
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length == 0) continue;
+            if (logs[i].topics[0] == ERC734Validator.ClaimRevoked.selector) claimRevokedCount++;
+        }
     }
 
     /// @dev Grants a fresh key ACTION, and nothing else, on the issuer identity.

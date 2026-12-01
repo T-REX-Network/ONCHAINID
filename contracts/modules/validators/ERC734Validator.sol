@@ -100,9 +100,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      (see {_addKey}), so that set holds signer keys only. Module keys still appear under
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
-    ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
-    ///      wrote through {addClaimTo} per subject and topic, so the next one can revoke it.
-    ///      New fields are appended last so the fields before them keep their slots.
+    ///      least one claim; it is appended last so the fields before it keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -111,7 +109,6 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         mapping(uint256 topic => EnumerableSet.Bytes32Set) claimsByTopic;
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
-        mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -775,6 +772,13 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         AccountRegistry storage s = _store().registries[account];
         claimId = keccak256(abi.encode(issuer, topic));
 
+        // The holder keeps one claim per issuer and topic, so a stored one is replaced. Revoke it,
+        // as removeClaim does, or the holder could put it back while it is still signed.
+        bool replacesAStoredClaim = s.claims[claimId].topic != 0;
+        if (replacesAStoredClaim) {
+            _revokeReplacedClaim(account, issuer, topic, s.claims[claimId].data, data, caller);
+        }
+
         s.claims[claimId] =
             Structs.Claim({ topic: topic, scheme: scheme, issuer: issuer, signature: signature, data: data, uri: uri });
 
@@ -784,6 +788,29 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         } else {
             emit ClaimChanged(account, claimId, topic, scheme, issuer, signature, data, uri, caller);
         }
+    }
+
+    /// @dev Revokes, on the issuer's set, the claim that `newData` replaces on `account`.
+    function _revokeReplacedClaim(
+        address account,
+        address issuer,
+        uint256 topic,
+        Structs.ClaimData memory replacedData,
+        Structs.ClaimData memory newData,
+        address caller
+    ) private {
+        bytes32 replacedClaimStructHash = _getClaimStructHash(account, topic, replacedData);
+        bytes32 newClaimStructHash = _getClaimStructHash(account, topic, newData);
+
+        // The same claim added again: nothing is replaced.
+        if (replacedClaimStructHash == newClaimStructHash) return;
+
+        // Already revoked, for instance by the issuer: nothing to do.
+        AccountRegistry storage issuerRegistry = _store().registries[issuer];
+        if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
+
+        issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
+        emit ClaimRevoked(replacedClaimStructHash, issuer, caller);
     }
 
     /// @dev Trusted-issuer gate. The issuer must be recorded by the factory as type
@@ -945,8 +972,6 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///         is accepted when the target granted the calling issuer identity a CLAIM_SIGNER or
     ///         CLAIM_ADDER key, or when the issuer passes the trusted-issuer gate (factory
     ///         CLAIM_ISSUER type record plus reputation threshold) — no per-target grant needed.
-    ///         The claim this issuer last wrote here for the same subject and topic is revoked,
-    ///         so the holder cannot put the replaced claim back.
     function addClaimTo(
         uint256 _topic,
         uint256 _scheme,
@@ -963,9 +988,6 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             _getClaimStatus(account, _identity, _topic, _signature, _data) == IClaimIssuer.ClaimStatus.Valid,
             Errors.InvalidClaim()
         );
-
-        // The new claim replaces the old one on the holder, so revoke the old one.
-        _revokeReplacedClaim(account, caller, address(_identity), _topic, _data);
 
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,
@@ -1048,35 +1070,6 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             abi.encode(_CLAIM_DATA_TYPEHASH, data.issuedAt, data.validUntil, data.metadataHash, keccak256(data.payload))
         );
         return keccak256(abi.encode(_CLAIM_TYPEHASH, topic, subject, dataHash));
-    }
-
-    /// @dev Revokes the claim this issuer last added to `subject` under `topic`.
-    function _revokeReplacedClaim(
-        address account,
-        address caller,
-        address subject,
-        uint256 topic,
-        Structs.ClaimData calldata data
-    ) private {
-        AccountRegistry storage issuerRegistry = _store().registries[account];
-        bytes32 newClaimStructHash = _getClaimStructHash(subject, topic, data);
-
-        // The claim this issuer last added to the subject under this topic, if any.
-        bytes32 replacedClaimStructHash = issuerRegistry.lastClaimAddedTo[subject][topic];
-
-        // Remember the new claim, so the next replacement revokes it.
-        issuerRegistry.lastClaimAddedTo[subject][topic] = newClaimStructHash;
-
-        // First claim, or the same claim added again: nothing is replaced.
-        if (replacedClaimStructHash == bytes32(0)) return;
-        if (replacedClaimStructHash == newClaimStructHash) return;
-
-        // Already revoked by the issuer: nothing to do.
-        if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
-
-        // The old claim is still signed and unexpired, so without this the holder could add it back.
-        issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
-        emit ClaimRevoked(replacedClaimStructHash, account, caller);
     }
 
     /// @dev Detailed claim validity. Checks are ordered cheapest first: time bounds, revoked

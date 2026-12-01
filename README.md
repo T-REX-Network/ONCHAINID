@@ -111,8 +111,8 @@ An identity answers ERC-1271 `isValidSignature` with plain ERC-1271: the signatu
 
 A signed claim stays valid until it expires or its issuer revokes it. A holder keeps one claim per issuer and topic.
 
-- **`addClaimTo` revokes the claim it replaces.** When an issuer writes a new claim for the same subject and topic through `addClaimTo`, the claim it last wrote there is revoked, so the holder cannot put the older one back.
-- **A claim the holder added itself is not tracked.** If the issuer handed the claim over off-chain and the holder added it, the issuer must revoke the old claim itself when it issues the replacement.
+- **A replaced claim is revoked.** When a new claim from the same issuer and topic is added, through the issuer's `addClaimTo` or by the holder, the claim it replaces is revoked on the issuer's set, so it cannot be put back. Removing a claim revokes it the same way.
+- **Do not revoke the old claim after adding the new one.** It is already revoked, so `revokeClaimByDigest` reverts with `ClaimAlreadyRevoked`, which fails a batch that does both. Revoke first, or let the replacement revoke it.
 
 ## Recovery module integration notes
 
