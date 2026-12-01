@@ -22,12 +22,13 @@ import { Structs } from "contracts/storage/Structs.sol";
 /// @notice An identity that exists on a source chain only has no record in the home factory, so
 ///         the home factory cannot tell its address from an ordinary wallet. The guard sits on
 ///         the source chain: a message sent from the identity through a gateway proposes links in
-///         its name, so the gateways its factory trusts are management-grade there, and an ACTION
+///         its name, so the gateways its factory knows are management-grade there, and an ACTION
 ///         key cannot send one.
 ///
 ///         One EVM plays both chains here, so the source chain gets its own stack: two chains
 ///         never share factory state, even with the factory at the same address. The gateway
-///         carries messages both ways, so each factory trusts it for the other chain.
+///         carries messages to the home chain: the home factory trusts it for the source chain,
+///         and the source factory lists it as outbound.
 contract CrossChainLinkFromSourceChainIdentityTest is OnchainIDSetup {
 
     uint256 internal constant HOME_CHAIN = 31_337;

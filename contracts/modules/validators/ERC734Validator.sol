@@ -66,7 +66,7 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 ///         signer is a registered key, and enforces the purpose the userOp needs.
 ///
 ///         Constraint: the scoping rule guards this module's own address, the factory and the
-///         gateways the factory trusts, but it does not know about other modules. A userOp from
+///         gateways the factory knows, but it does not know about other modules. A userOp from
 ///         an ACTION signer that calls `execute(someModule, ...)` reads as an external target
 ///         here, so it validates. The account then refuses to dispatch it
 ///         ({SmartAccount-_authorizeCall} blocks every call to an ERC-7579 module that is not a
@@ -547,7 +547,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      {_scopeAllows}, and ACTION was already required there, so this only decides targets:
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
-    ///        a gateway the factory trusts    -> no, MANAGEMENT only
+    ///        a gateway the factory knows     -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
     function _targetAllowed(address account, address target) private view returns (bool) {

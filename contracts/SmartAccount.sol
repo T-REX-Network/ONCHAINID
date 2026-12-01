@@ -279,7 +279,7 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     /// @notice Whether a call to `target` needs MANAGEMENT rather than ACTION. Management-grade
     ///         targets are the account itself, its factory (whose wallet-binding calls change the
     ///         identity's own bindings), the enshrined key registry (whose addKey/removeKey run
-    ///         under the account and rewrite its own key set), and the gateways the factory trusts
+    ///         under the account and rewrite its own key set), and the gateways the factory knows
     ///         (a message sent from the account proposes wallet links in its name). Read by
     ///         executor modules (e.g. {KeyApprovalModule}) so they match this dispatch guard.
     /// @dev Target-level only (MANAGEMENT vs ACTION); it does not resolve per-selector granularity,
