@@ -339,6 +339,10 @@ library Errors {
     ///         account. It can be canceled by the account but never executed.
     error RecoveryScheduledUnderPreviousInstall(bytes32 operationId);
 
+    /// @notice A recovery call targets the account's own `execute`, which could swallow the
+    ///         failure of the real recovery call.
+    error RecoveryCallsAccountExecute();
+
     /* ----- EASClaimIssuer ----- */
 
     /// @notice Reverts when a caller invokes an `IClaimIssuer` or `IIdentity` method that has
