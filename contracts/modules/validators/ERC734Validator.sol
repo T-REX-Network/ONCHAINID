@@ -567,9 +567,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
 
         // EntryPoint-guard: it keeps the account's gas deposit, stake and nonces per caller. An
         // ACTION key could otherwise withdraw them, or burn the nonce of a user op a MANAGEMENT
-        // key signed, such as the one that removes the ACTION key. Same EntryPoint as
-        // {Account-entryPoint}; it is read as a constant because calling the account here would
-        // break ERC-7562 validation rules.
+        // key signed, such as the one that removes the ACTION key. Read as a constant to save a
+        // call per user op; the factory refuses an implementation on another EntryPoint.
         if (target == address(ERC4337Utils.ENTRYPOINT_V09)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
