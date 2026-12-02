@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
 ### Breaking changes
 
 - OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
