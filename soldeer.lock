@@ -6,15 +6,15 @@ rev = "4ceb836dc0672018cd91ebe792d9fb500a284ab3"
 
 [[dependencies]]
 name = "@openzeppelin-contracts"
-version = "5.7.0-rc.0"
+version = "5.7.0"
 git = "https://github.com/OpenZeppelin/openzeppelin-contracts.git"
-rev = "2d59c17d9f9ffac7ae721f8eb29aa9544daf558f"
+rev = "cab19933c33c2ad1d4c7a84864a3601dddfd16f3"
 
 [[dependencies]]
 name = "@openzeppelin-contracts-upgradeable"
-version = "5.7.0-rc.0"
+version = "5.7.0"
 git = "https://github.com/OpenZeppelin/openzeppelin-contracts-upgradeable.git"
-rev = "c2462606bc1322a80d742159b2ff2728b5f76ecd"
+rev = "14f52c54d3a1eefbda3d4071efba24d3c1e07e8a"
 
 [[dependencies]]
 name = "forge-std"

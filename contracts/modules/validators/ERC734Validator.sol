@@ -236,10 +236,10 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             || moduleTypeId == MODULE_TYPE_FALLBACK;
     }
 
-    /// @dev No-op by design: the registry is durable (see {onInstall}), and this hook can be
-    ///      bypassed by a gas-starved `callNoReturn` anyway, so nothing may depend on it running.
-    ///      Uninstalling leaves the keys in place, which is intended: the enshrined registry
-    ///      keeps serving the account's ERC-734 reads whether or not this module is installed.
+    /// @dev No-op by design: the registry is durable (see {onInstall}), so nothing may depend on
+    ///      this hook running. Uninstalling leaves the keys in place, which is intended: the
+    ///      enshrined registry keeps serving the account's ERC-734 reads whether or not this
+    ///      module is installed.
     function onUninstall(
         bytes calldata /* data */
     )

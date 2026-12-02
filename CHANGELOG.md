@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 
+- OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
 - `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. The read side follows: `isDigestRevoked(bytes32)` is replaced by `isClaimRevoked(subject, topic, data)`, so checking the digest can no longer read `false` for a revoked claim. Module bundles route the new selectors instead of the old ones.
 - `ClaimRevoked` now carries the claim's `subject` (indexed) and `topic`, so an indexer can tell which identity a revocation is about without recomputing struct hashes: `ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller)`.
 
