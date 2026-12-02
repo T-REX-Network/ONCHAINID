@@ -424,7 +424,9 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
         vm.expectEmit(address(onchainidSetup.signatureValidator));
-        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), claimIssuerOwner);
+        emit ERC734Validator.ClaimRevoked(
+            firstClaimStructHash, address(claimIssuer), address(aliceIdentity), FRESH_TOPIC, claimIssuerOwner
+        );
         _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
 
         IClaimIssuer issuer = IClaimIssuer(address(claimIssuer));
@@ -528,10 +530,8 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
         _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
-        bytes32 firstClaimStructHash =
-            onchainidSetup.signatureValidator.getClaimStructHash(address(aliceIdentity), FRESH_TOPIC, firstData);
         vm.prank(claimIssuerOwner);
-        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(firstClaimStructHash);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), FRESH_TOPIC, firstData);
 
         (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");

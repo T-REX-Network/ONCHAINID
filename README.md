@@ -116,7 +116,7 @@ A signed claim stays valid until it expires or its issuer revokes it. A holder k
 - **A replaced claim is revoked.** When a new claim from the same issuer and topic is added, through the issuer's `addClaimTo` or by the holder, the claim it replaces is revoked on the issuer's set, so it cannot be put back. Removing a claim revokes it the same way.
 - **`addClaimTo` does not depend on the holder.** It also revokes, on the issuer's own set, the claim that issuer last pushed to the same subject and topic, so a holder that swaps its `addClaim` handler for one that stores nothing still loses the old claim. A claim the holder added itself through such a handler is not seen by the issuer; revoke it explicitly.
 - **Adding a claim can revoke the current one.** Anyone who can add a claim on the holder, including a CLAIM_ADDER key that cannot remove claims, can revoke the holder's current claim by writing an older, still-valid one from the same issuer over it. The issuer then has to sign a new one.
-- **Do not revoke the old claim after adding the new one.** It is already revoked, so `revokeClaimByDigest` reverts with `ClaimAlreadyRevoked`, which fails a batch that does both. Revoke first, or let the replacement revoke it.
+- **Do not revoke the old claim after adding the new one.** It is already revoked, so `revokeClaim` reverts with `ClaimAlreadyRevoked`, which fails a batch that does both. Revoke first, or let the replacement revoke it.
 
 ## Recovery module integration notes
 
