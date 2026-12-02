@@ -177,7 +177,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
 
     /// @notice Emitted when a claim is marked revoked by the issuer. Holder-side removals
     ///         emit `ClaimRemoved` (from IERC735) instead.
-    event ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address caller);
+    event ClaimRevoked(
+        bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller
+    );
 
     /// @notice Emitted when `addClaimTo` successfully writes a claim to another identity.
     event ClaimAddedTo(
@@ -234,10 +236,10 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             || moduleTypeId == MODULE_TYPE_FALLBACK;
     }
 
-    /// @dev No-op by design: the registry is durable (see {onInstall}), and this hook can be
-    ///      bypassed by a gas-starved `callNoReturn` anyway, so nothing may depend on it running.
-    ///      Uninstalling leaves the keys in place, which is intended: the enshrined registry
-    ///      keeps serving the account's ERC-734 reads whether or not this module is installed.
+    /// @dev No-op by design: the registry is durable (see {onInstall}), so nothing may depend on
+    ///      this hook running. Uninstalling leaves the keys in place, which is intended: the
+    ///      enshrined registry keeps serving the account's ERC-734 reads whether or not this
+    ///      module is installed.
     function onUninstall(
         bytes calldata /* data */
     )
@@ -888,22 +890,28 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return _store().registries[account].claimsByTopic[topic].values(start, end);
     }
 
-    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Takes the claim's
-    ///         EIP-712 struct hash ({getClaimStructHash}), not the digest, so a revocation
-    ///         survives a change of the issuer's domain.
-    function revokeClaimByDigest(bytes32 claimStructHash) external {
+    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Revocations are keyed
+    ///         on the claim's EIP-712 struct hash ({getClaimStructHash}), not the digest, so a
+    ///         revocation survives a change of the issuer's domain. The hash is computed here,
+    ///         so a caller cannot pass the digest instead and revoke nothing.
+    function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external {
         address account = msg.sender;
         address caller = _msgSender();
         _requireManagement(account, caller);
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         require(!_store().registries[account].revokedClaims[claimStructHash], Errors.ClaimAlreadyRevoked());
 
         _store().registries[account].revokedClaims[claimStructHash] = true;
-        emit ClaimRevoked(claimStructHash, account, caller);
+        emit ClaimRevoked(claimStructHash, account, _subject, _topic, caller);
     }
 
-    /// @notice True if the claim with this struct hash was revoked by the calling issuer (via
-    ///         revoke or removal).
-    function isDigestRevoked(bytes32 claimStructHash) public view returns (bool) {
+    /// @notice True if the claim was revoked by the calling issuer (via revoke or removal).
+    function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
+        external
+        view
+        returns (bool)
+    {
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         return _store().registries[msg.sender].revokedClaims[claimStructHash];
     }
 
@@ -989,8 +997,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return keccak256(abi.encode(_METADATA_TYPEHASH, _scheme, keccak256(bytes(_uri))));
     }
 
-    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaimByDigest}
-    ///         and {isDigestRevoked} take. Unlike {getClaimHash} it has no domain in it, so it is
+    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaim} and
+    ///         {isClaimRevoked} compute. Unlike {getClaimHash} it has no domain in it, so it is
     ///         the same for every issuer.
     function getClaimStructHash(address _subject, uint256 _topic, Structs.ClaimData memory _data)
         public

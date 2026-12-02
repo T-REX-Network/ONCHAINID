@@ -87,6 +87,10 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     ///      can even reach self-modifying calls like addKey. So only install validators you trust to
     ///      scope their keys; the enshrined {ERC734Validator} does. This is not an escalation:
     ///      installing the validator in the first place already needs MANAGEMENT.
+    /// @dev A module whose `onUninstall` reverts cannot be uninstalled, and the account refuses the
+    ///      DELEGATECALL that OpenZeppelin documents as the way out. An executor can still be
+    ///      disarmed by removing its MODULE key; a validator or a fallback handler stays installed.
+    ///      So only install modules you trust to let themselves be removed.
     function installModule(uint256 moduleTypeId, address module, bytes calldata initData)
         public
         virtual
