@@ -5,6 +5,7 @@ import { ClaimSignerHelper } from "../helpers/ClaimSignerHelper.sol";
 import { IdentityHelper } from "../helpers/IdentityHelper.sol";
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { IdentityNeedingNewerRegistry } from "../mocks/IdentityNeedingNewerRegistry.sol";
+import { IdentityOnAnotherEntryPoint } from "../mocks/IdentityOnAnotherEntryPoint.sol";
 import { MockERC1271Wallet } from "../mocks/MockERC1271Wallet.sol";
 import { MockERC7786Gateway } from "../mocks/MockERC7786Gateway.sol";
 import { MockERC7913PermissiveVerifier } from "../mocks/MockERC7913PermissiveVerifier.sol";
@@ -231,6 +232,21 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
         vm.prank(deployer);
         vm.expectRevert(abi.encodeWithSelector(Errors.RegistryInterfaceNotSupported.selector, registry, newerInterface));
+        onchainidSetup.idFactory.upgradeBeacon(address(newImpl), "3.1.0");
+    }
+
+    /// @notice The registry keeps ACTION keys off the EntryPoint by its fixed address, so the
+    ///         factory refuses an implementation that moved to another EntryPoint.
+    function test_upgradeBeacon_RevertWhen_TheImplementationUsesAnotherEntryPoint() public {
+        IdentityOnAnotherEntryPoint newImpl = new IdentityOnAnotherEntryPoint(
+            address(onchainidSetup.signatureValidator), address(onchainidSetup.idFactory)
+        );
+        address otherEntryPoint = newImpl.OTHER_ENTRY_POINT();
+
+        vm.prank(deployer);
+        vm.expectRevert(
+            abi.encodeWithSelector(Errors.ImplementationEntryPointMismatch.selector, address(newImpl), otherEntryPoint)
+        );
         onchainidSetup.idFactory.upgradeBeacon(address(newImpl), "3.1.0");
     }
 
@@ -1982,6 +1998,21 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
         vm.expectRevert(abi.encodeWithSelector(Errors.PendingCrossChainLinkExpired.selector, expiredAt));
         gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(3)), solanaEnv, payload);
+    }
+
+    /// @notice A proposal delivered with ether attached is refused. The factory has no use for
+    ///         the ether and no function that sends it back out, so it would be locked.
+    function test_crossChain_RevertWhen_TheGatewayAttachesEther() public {
+        MockERC7786Gateway gateway = _deployTrustedGateway();
+        bytes memory solanaEnv = _nonEvmEnvelope(makeAddr("solanaSignerWithValue"));
+        bytes memory payload = _crossChainPayload(solanaEnv, address(aliceIdentity), block.timestamp + 1 hours);
+        uint256 attachedValue = 1 ether;
+        vm.deal(address(this), attachedValue);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.CrossChainMessageWithValue.selector, attachedValue));
+        gateway.deliver{ value: attachedValue }(
+            address(onchainidSetup.idFactory), bytes32(uint256(30)), solanaEnv, payload
+        );
     }
 
     /// @notice Only the identity named in the proposal can finalize it. A different

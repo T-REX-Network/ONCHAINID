@@ -173,6 +173,12 @@ library Errors {
     ///         Local wallets link through {linkAccount} with a signature.
     error CrossChainLinkForLocalWallet(bytes wallet);
 
+    /// @notice Reverts when a gateway delivers a cross-chain proposal with ether attached. The
+    ///         factory has no use for it and no way to send it back out. The value is part of
+    ///         the message, so it can never be delivered; the wallet sends a new proposal
+    ///         without value.
+    error CrossChainMessageWithValue(uint256 value);
+
     /// @notice Reverts when {linkAccount} gets an envelope whose chain type is not
     ///         eip-155. The signature path can only verify EVM signers; foreign
     ///         wallets go through the ERC-7786 cross-chain path.
@@ -262,6 +268,10 @@ library Errors {
     /// @notice The candidate beacon implementation calls registry functions that its registry
     ///         module does not have: the registry does not answer `interfaceId` through ERC-165.
     error RegistryInterfaceNotSupported(address registry, bytes4 interfaceId);
+
+    /// @notice The candidate beacon implementation uses another EntryPoint than the one the
+    ///         registry module guards by its fixed address.
+    error ImplementationEntryPointMismatch(address implementation, address entryPoint);
 
     /// @notice The candidate beacon implementation reports a different version than the one
     ///         the upgrader committed to in {IdentityFactory.upgradeBeacon}.
