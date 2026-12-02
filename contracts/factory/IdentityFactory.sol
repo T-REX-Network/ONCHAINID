@@ -28,10 +28,13 @@ import {
 import { NoncesUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
 import { EIP712Upgradeable } from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
 import { IAccessManager } from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
 import { SignatureChecker } from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
+import { ERC165Checker } from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import { EnumerableSet } from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
+import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 
@@ -47,7 +50,6 @@ import { Create3 } from "@openzeppelin/contracts/utils/Create3.sol";
 import { IKeyRegistry } from "../interface/IKeyRegistry.sol";
 import { Structs } from "../storage/Structs.sol";
 import { IIdentityFactory } from "./IIdentityFactory.sol";
-import { IdentityDeploymentLib } from "./IdentityDeploymentLib.sol";
 
 /// @title IdentityFactory
 /// @notice Deploys ONCHAINID identity proxies.
@@ -186,6 +188,9 @@ contract IdentityFactory is
     ///      against this factory. It is not a release marker and does not follow the identity
     ///      implementation version, nor this factory's implementation: an upgrade keeps it.
     function initialize(address initialAuthority) external initializer {
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         require(initialAuthority != address(0), Errors.ZeroAddress());
         __AccessManaged_init(initialAuthority);
         __EIP712_init("IdentityFactory", "1");
@@ -205,6 +210,8 @@ contract IdentityFactory is
         return Create3.computeAddress(_BEACON_SALT);
     }
 
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
     function _authorizeUpgrade(address) internal override restricted { }
 
     /// @inheritdoc IIdentityFactory
@@ -212,11 +219,15 @@ contract IdentityFactory is
         require(implementation != address(0), Errors.ZeroAddress());
         address committedBeacon = beacon();
         require(committedBeacon.code.length == 0, Errors.BeaconAlreadyInitialized());
-        IdentityDeploymentLib.checkImplementation(implementation, address(0));
+        _checkImplementation(implementation, address(0));
         // Own the beacon from the factory. Upgrades then go through {upgradeBeacon}, which the
         // factory's live authority gates, so ownership never has to be re-transferred on an
         // authority rotation.
-        address deployed = IdentityDeploymentLib.deployBeacon(_BEACON_SALT, implementation);
+        address deployed = Create3.deploy(
+            0,
+            _BEACON_SALT,
+            abi.encodePacked(type(UpgradeableBeacon).creationCode, abi.encode(implementation, address(this)))
+        );
         // On chains with a non-canonical CREATE2 derivation (zkSync Era et al.) the beacon lands
         // somewhere other than the committed address. Fail loudly instead of leaving the factory
         // permanently pointed at empty code.
@@ -228,7 +239,7 @@ contract IdentityFactory is
     function upgradeBeacon(address newImplementation, string calldata expectedVersion) external restricted {
         require(newImplementation != address(0), Errors.ZeroAddress());
         UpgradeableBeacon identityBeacon = UpgradeableBeacon(beacon());
-        IdentityDeploymentLib.checkImplementation(newImplementation, identityBeacon.implementation());
+        _checkImplementation(newImplementation, identityBeacon.implementation());
 
         // The version string is compiled into the implementation. Without this check, a build
         // that forgot the version bump would leave every identity reporting a stale release.
@@ -239,6 +250,52 @@ contract IdentityFactory is
         );
         identityBeacon.upgradeTo(newImplementation);
         emit BeaconUpgraded(newImplementation, actualVersion, msg.sender);
+    }
+
+    /// @dev Shape check for an implementation about to sit behind the beacon. An identity's
+    ///      trust anchors are implementation immutables, not proxy storage, so swapping the
+    ///      implementation silently re-points every deployed identity at whatever registry the
+    ///      new one names. Require the candidate to answer for this factory, to keep the
+    ///      outgoing registry when there is one, and to have its own initializers locked.
+    ///      `current` is the zero address on the initial deploy, where there is nothing to
+    ///      stay continuous with.
+    /// @dev The registry must also support every function the candidate calls on it. The
+    ///      registry is kept across upgrades, but a new implementation may be built against a
+    ///      newer registry interface. Behind the beacon, every key write would then revert. The
+    ///      candidate names the {IKeyRegistry} interface id it was built with, and the registry
+    ///      must answer it through ERC-165. A registry older than this check has no
+    ///      `supportsInterface`, so it fails too.
+    function _checkImplementation(address implementation, address current) private view {
+        require(implementation.code.length != 0, Errors.ImplementationNotAContract(implementation));
+        require(
+            Identity(payable(implementation)).identityFactory() == address(this),
+            Errors.ImplementationFactoryMismatch(implementation)
+        );
+        require(
+            Identity(payable(implementation)).initializedVersion() == type(uint64).max,
+            Errors.ImplementationInitializersNotDisabled(implementation)
+        );
+
+        if (current != address(0)) {
+            address expected = Identity(payable(current)).registryModule();
+            address actual = Identity(payable(implementation)).registryModule();
+            require(actual == expected, Errors.ImplementationRegistryMismatch(expected, actual));
+        }
+
+        address registry = Identity(payable(implementation)).registryModule();
+        bytes4 requiredInterface = Identity(payable(implementation)).requiredRegistryInterface();
+        require(
+            ERC165Checker.supportsInterface(registry, requiredInterface),
+            Errors.RegistryInterfaceNotSupported(registry, requiredInterface)
+        );
+
+        // The registry outlives the implementation and keeps ACTION keys off the EntryPoint by
+        // its fixed address, so an implementation on another EntryPoint would escape that guard.
+        address entryPoint = address(Identity(payable(implementation)).entryPoint());
+        require(
+            entryPoint == address(ERC4337Utils.ENTRYPOINT_V09),
+            Errors.ImplementationEntryPointMismatch(implementation, entryPoint)
+        );
     }
 
     /// @inheritdoc IIdentityFactory
@@ -899,8 +956,12 @@ contract IdentityFactory is
         return InteroperableAddress.formatV1(chainType, chainReference, addr);
     }
 
-    /// @dev Deploys the identity proxy through {IdentityDeploymentLib-deployIdentity} once the
-    ///      beacon exists.
+    /// @dev CREATE3 deploy of a fresh BeaconProxy. The address depends only on the factory
+    ///      address and the deploySalt, so the same salt gives the same identity address
+    ///      on every canonical EVM chain where this factory shares the same address. The
+    ///      proxy's constructor calls beacon.implementation() and forwards this calldata
+    ///      via delegatecall, so Identity.initialize runs inside the new proxy's storage
+    ///      and applies keys and modules in the same frame.
     function _deployIdentity(
         bytes32 deploySalt,
         uint256 _identityType,
@@ -909,7 +970,10 @@ contract IdentityFactory is
     ) private returns (address) {
         address identityBeacon = beacon();
         require(identityBeacon.code.length != 0, Errors.BeaconNotInitialized());
-        return IdentityDeploymentLib.deployIdentity(identityBeacon, deploySalt, _identityType, _keys, _modules);
+        bytes memory initData = abi.encodeCall(Identity.initialize, (_identityType, _keys, _modules));
+        bytes memory bytecode = abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(identityBeacon, initData));
+
+        return Create3.deploy(0, deploySalt, bytecode);
     }
 
 }

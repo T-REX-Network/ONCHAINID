@@ -42,6 +42,7 @@ import { Bytes } from "@openzeppelin/contracts/utils/Bytes.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
 import { SignatureChecker } from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
+import { ERC165Checker } from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import { IERC165 } from "@openzeppelin/contracts/utils/introspection/IERC165.sol";
 import { EnumerableSet } from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
@@ -223,9 +224,25 @@ contract ERC734Validator is
         require(initialAuthority != address(0), Errors.ZeroAddress());
         require(identityFactory != address(0), Errors.ZeroAddress());
         require(registry != address(0), Errors.ZeroAddress());
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         __AccessManaged_init(initialAuthority);
         _store().factory = IIdentityFactory(identityFactory);
         _store().reputationRegistry = IReputationRegistry(registry);
+    }
+
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
+    /// @dev Live identities keep calling the functions their implementation was built against,
+    ///      so a new registry must still answer {IKeyRegistry}. The factory checks the other
+    ///      direction, a new identity implementation against this registry.
+    function _authorizeUpgrade(address newImplementation) internal override restricted {
+        bytes4 requiredInterface = type(IKeyRegistry).interfaceId;
+        require(
+            ERC165Checker.supportsInterface(newImplementation, requiredInterface),
+            Errors.RegistryInterfaceNotSupported(newImplementation, requiredInterface)
+        );
     }
 
     /// @notice Factory whose type record identifies trusted claim issuer identities.
@@ -614,7 +631,7 @@ contract ERC734Validator is
         // consent to a link. So it is management-grade. This reads factory storage that is not
         // the account's, so, like the key reads above, it needs a staked identity or a bundler
         // that does not enforce ERC-7562 (see the README).
-        if (factory.isGateway(target)) return false;
+        if (_store().factory.isGateway(target)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
         // call (addKey, addClaim, etc.) needs MANAGEMENT, which already passed in _scopeAllows, so
@@ -1197,8 +1214,6 @@ contract ERC734Validator is
     ///      path that skips the fallback the last 20 bytes are just ABI arguments, so the caller
     ///      reads back as some address that holds no key and the call is refused. We ask for a
     ///      selector plus the tail, so a call too short to carry one uses `msg.sender` instead.
-    function _authorizeUpgrade(address) internal override restricted { }
-
     /// @dev Named apart from Context's `_msgSender`, which the AccessManager check on upgrades
     ///      relies on: that check must read the real `msg.sender`, never a caller-supplied tail.
     function _claimCaller() internal view returns (address sender) {

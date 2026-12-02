@@ -92,6 +92,9 @@ contract ReputationRegistry is IReputationRegistry, AccessManagedUpgradeable, UU
     ///                        default-tier fallback; no type reads as a zero score.
     ///                        Reverts on zero.
     function initialize(address initialAuthority, address identityFactory) external initializer {
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         require(initialAuthority != address(0), Errors.ZeroAddress());
         require(identityFactory != address(0), Errors.ZeroAddress());
         __AccessManaged_init(initialAuthority);
@@ -164,6 +167,8 @@ contract ReputationRegistry is IReputationRegistry, AccessManagedUpgradeable, UU
         return _storage().claimAddThreshold;
     }
 
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
     function _authorizeUpgrade(address) internal override restricted { }
 
 }

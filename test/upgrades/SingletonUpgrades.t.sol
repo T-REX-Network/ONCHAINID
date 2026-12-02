@@ -3,12 +3,15 @@ pragma solidity ^0.8.27;
 
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { IAccessManaged } from "@openzeppelin/contracts/access/manager/IAccessManaged.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { ERC1967Utils } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import { Initializable } from "@openzeppelin/contracts/proxy/utils/Initializable.sol";
 import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import { InteroperableAddress } from "@openzeppelin/contracts/utils/draft-InteroperableAddress.sol";
 import { IdentityFactory } from "contracts/factory/IdentityFactory.sol";
 import { IERC734 } from "contracts/interface/IERC734.sol";
+import { IKeyRegistry } from "contracts/interface/IKeyRegistry.sol";
+import { Errors } from "contracts/libraries/Errors.sol";
 import { hashAddress } from "contracts/libraries/Hashing.sol";
 import { IdentityTypes } from "contracts/libraries/IdentityTypes.sol";
 import { KeyPurposes } from "contracts/libraries/KeyPurposes.sol";
@@ -64,6 +67,42 @@ contract SingletonUpgradesTest is OnchainIDSetup {
         onchainidSetup.reputationRegistry.initialize(alice, alice);
     }
 
+    /// @notice OpenZeppelin's ERC1967Proxy refuses empty init data, but init data that makes
+    ///         another call still leaves the proxy uninitialized. It must not go to whoever
+    ///         calls `initialize` first.
+    function test_initialize_RevertWhen_TheFactoryProxyWasDeployedWithoutTheInitializeCall() public {
+        address implementation = address(new IdentityFactory());
+        bytes memory nonInitializingCall = abi.encodeCall(IdentityFactory.beacon, ());
+        IdentityFactory uninitializedFactory =
+            IdentityFactory(address(new ERC1967Proxy(implementation, nonInitializingCall)));
+
+        vm.prank(alice);
+        vm.expectRevert(Errors.ProxyInitializedOutsideDeploy.selector);
+        uninitializedFactory.initialize(alice);
+    }
+
+    function test_initialize_RevertWhen_TheValidatorProxyWasDeployedWithoutTheInitializeCall() public {
+        address implementation = address(new ERC734Validator());
+        bytes memory nonInitializingCall = abi.encodeCall(ERC734Validator.factory, ());
+        ERC734Validator uninitializedValidator =
+            ERC734Validator(address(new ERC1967Proxy(implementation, nonInitializingCall)));
+
+        vm.prank(alice);
+        vm.expectRevert(Errors.ProxyInitializedOutsideDeploy.selector);
+        uninitializedValidator.initialize(alice, alice, alice);
+    }
+
+    function test_initialize_RevertWhen_TheRegistryProxyWasDeployedWithoutTheInitializeCall() public {
+        address implementation = address(new ReputationRegistry());
+        bytes memory nonInitializingCall = abi.encodeCall(ReputationRegistry.factory, ());
+        ReputationRegistry uninitializedRegistry =
+            ReputationRegistry(address(new ERC1967Proxy(implementation, nonInitializingCall)));
+
+        vm.prank(alice);
+        vm.expectRevert(Errors.ProxyInitializedOutsideDeploy.selector);
+        uninitializedRegistry.initialize(alice, alice);
+    }
+
     function test_initialize_TheValidatorStoresItsFactoryAndRegistry() public view {
         ERC734Validator validator = onchainidSetup.signatureValidator;
         assertEq(address(validator.factory()), address(onchainidSetup.idFactory));
@@ -102,6 +141,21 @@ contract SingletonUpgradesTest is OnchainIDSetup {
 
         assertFalse(success);
         assertEq(revertData, abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, alice));
+    }
+
+    /// @notice Live identities keep calling the registry functions they were built against, so
+    ///         the validator refuses an implementation that does not answer {IKeyRegistry}.
+    function test_upgradeToAndCall_RevertWhen_TheNewValidatorDoesNotSupportTheKeyRegistryInterface() public {
+        address implementationWithoutKeyRegistry = address(new ReputationRegistry());
+        bytes4 keyRegistryInterface = type(IKeyRegistry).interfaceId;
+
+        vm.prank(deployer);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                Errors.RegistryInterfaceNotSupported.selector, implementationWithoutKeyRegistry, keyRegistryInterface
+            )
+        );
+        onchainidSetup.signatureValidator.upgradeToAndCall(implementationWithoutKeyRegistry, "");
     }
 
     // ============ state across an upgrade ============
