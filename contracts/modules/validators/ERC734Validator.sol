@@ -70,10 +70,11 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 ///         signer is a registered key, and enforces the purpose the userOp needs.
 ///
 ///         Constraint: the scoping rule guards this module's own address, the factory and the
-///         EntryPoint, but it does not know about other modules. A userOp from an ACTION signer that calls
-///         `execute(someModule, ...)` reads as an external target here, so it validates. The
-///         account then refuses to dispatch it ({SmartAccount-_authorizeCall} blocks every call
-///         to an ERC-7579 module that is not a self-call), so the module is never reached.
+///         EntryPoint and the gateways the factory knows, but it does not know about other
+///         modules. A userOp from an ACTION signer that calls `execute(someModule, ...)` reads as
+///         an external target here, so it validates. The account then refuses to dispatch it
+///         ({SmartAccount-_authorizeCall} blocks every call to an ERC-7579 module that is not a
+///         self-call), so the module is never reached.
 ///
 /// @dev userOp signature wire format: `abi.encode(bytes signer, bytes signature)`, where
 ///      `signer` is ERC-7913 (20 bytes = EOA/1271, longer = `verifier(20) || key`). Storage is
@@ -113,7 +114,9 @@ contract ERC734Validator is
     ///      (see {_addKey}), so that set holds signer keys only. Module keys still appear under
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
-    ///      least one claim; it is appended last so the fields before it keep their slots.
+    ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
+    ///      pushed through {addClaimTo} per subject and topic. New fields are appended last so
+    ///      the fields before them keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -122,6 +125,7 @@ contract ERC734Validator is
         mapping(uint256 topic => EnumerableSet.Bytes32Set) claimsByTopic;
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
+        mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -579,6 +583,7 @@ contract ERC734Validator is
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
     ///        the EntryPoint                  -> no, MANAGEMENT only
+    ///        a gateway the factory knows     -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
     function _targetAllowed(address account, address target) private view returns (bool) {
@@ -603,6 +608,13 @@ contract ERC734Validator is
         // own. Read as a constant to save a call per user op; the factory refuses an
         // implementation on another EntryPoint.
         if (target == address(ERC4337Utils.ENTRYPOINT_V09)) return false;
+
+        // Gateway-guard: a message the account sends through a gateway carries the account as
+        // its authenticated sender, and the factory on another chain takes that as the wallet's
+        // consent to a link. So it is management-grade. This reads factory storage that is not
+        // the account's, so, like the key reads above, it needs a staked identity or a bundler
+        // that does not enforce ERC-7562 (see the README).
+        if (factory.isGateway(target)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
         // call (addKey, addClaim, etc.) needs MANAGEMENT, which already passed in _scopeAllows, so
@@ -812,6 +824,15 @@ contract ERC734Validator is
         AccountRegistry storage s = _store().registries[account];
         claimId = keccak256(abi.encode(issuer, topic));
 
+        // The holder keeps one claim per issuer and topic, so a stored one is replaced. Revoke it,
+        // as removeClaim does, or the holder could put it back while it is still signed.
+        bool replacesAStoredClaim = s.claims[claimId].topic != 0;
+        if (replacesAStoredClaim) {
+            bytes32 storedClaimStructHash = _getClaimStructHash(account, topic, s.claims[claimId].data);
+            bytes32 newClaimStructHash = _getClaimStructHash(account, topic, data);
+            _revokeReplacedClaim(issuer, account, topic, storedClaimStructHash, newClaimStructHash, caller);
+        }
+
         s.claims[claimId] =
             Structs.Claim({ topic: topic, scheme: scheme, issuer: issuer, signature: signature, data: data, uri: uri });
 
@@ -821,6 +842,28 @@ contract ERC734Validator is
         } else {
             emit ClaimChanged(account, claimId, topic, scheme, issuer, signature, data, uri, caller);
         }
+    }
+
+    /// @dev Revokes `replacedClaimStructHash`, a claim on `subject` and `topic`, on the issuer's
+    ///      set when a different claim replaces it.
+    function _revokeReplacedClaim(
+        address issuer,
+        address subject,
+        uint256 topic,
+        bytes32 replacedClaimStructHash,
+        bytes32 newClaimStructHash,
+        address caller
+    ) private {
+        // No claim before, or the same claim again: nothing is replaced.
+        if (replacedClaimStructHash == bytes32(0)) return;
+        if (replacedClaimStructHash == newClaimStructHash) return;
+
+        // Already revoked, for instance by the issuer or by the other replacement path.
+        AccountRegistry storage issuerRegistry = _store().registries[issuer];
+        if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
+
+        issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
+        emit ClaimRevoked(replacedClaimStructHash, issuer, subject, topic, caller);
     }
 
     /// @dev Trusted-issuer gate. The issuer must be recorded by the factory as type
@@ -1007,6 +1050,15 @@ contract ERC734Validator is
             _getClaimStatus(account, _identity, _topic, _signature, _data) == IClaimIssuer.ClaimStatus.Valid,
             Errors.InvalidClaim()
         );
+
+        // The target's addClaim also revokes the claim it overwrites, but only if it routes
+        // addClaim to this module, which the holder controls. So revoke here too, on this
+        // issuer's own set, the claim it last pushed to the same subject and topic.
+        AccountRegistry storage issuerRegistry = _store().registries[account];
+        bytes32 lastClaimStructHash = issuerRegistry.lastClaimAddedTo[address(_identity)][_topic];
+        bytes32 claimStructHash = _getClaimStructHash(address(_identity), _topic, _data);
+        _revokeReplacedClaim(account, address(_identity), _topic, lastClaimStructHash, claimStructHash, caller);
+        issuerRegistry.lastClaimAddedTo[address(_identity)][_topic] = claimStructHash;
 
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,

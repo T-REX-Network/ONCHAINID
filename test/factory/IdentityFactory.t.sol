@@ -12,6 +12,7 @@ import { MockERC7913PermissiveVerifier } from "../mocks/MockERC7913PermissiveVer
 import { MockLyingERC734Getter } from "../mocks/MockLyingERC734Getter.sol";
 import { Constants } from "../utils/Constants.sol";
 import { AccessManager } from "@openzeppelin/contracts/access/manager/AccessManager.sol";
+import { IAccessManaged } from "@openzeppelin/contracts/access/manager/IAccessManaged.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
 import {
     MODULE_TYPE_EXECUTOR,
@@ -2192,6 +2193,86 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
         (address pendingId,) = onchainidSetup.idFactory.getPendingCrossChainLink(foreignAcc);
         assertEq(pendingId, address(aliceIdentity));
+    }
+
+    /// @notice An identity's address on another chain cannot be linked to a different identity.
+    ///         CREATE3 gives the identity the same address there, and an ACTION key on it could
+    ///         make it send a proposal that names an identity the attacker controls. The proposal
+    ///         is refused at delivery, so nothing is staged for a link that can never settle.
+    function test_crossChain_RevertWhen_TheWalletIsAnotherIdentityOnAnotherChain() public {
+        uint256 otherChainId = block.chainid + 1;
+        MockERC7786Gateway gateway = _deployTrustedGatewayFor(bytes2(0x0000), _chainRef(otherChainId));
+        bytes memory aliceIdentityOnOtherChain = InteroperableAddress.formatEvmV1(otherChainId, address(aliceIdentity));
+        bytes memory payload =
+            _crossChainPayload(aliceIdentityOnOtherChain, address(bobIdentity), block.timestamp + 1 hours);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.CannotLinkFactoryIdentity.selector, address(aliceIdentity)));
+        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(24)), aliceIdentityOnOtherChain, payload);
+    }
+
+    /// @notice An identity can link its own address on another chain to itself, so it can be an
+    ///         eligible holder there. Settling still needs the identity's MANAGEMENT.
+    function test_crossChain_identityLinksItsOwnAddressOnAnotherChain() public {
+        uint256 otherChainId = block.chainid + 1;
+        MockERC7786Gateway gateway = _deployTrustedGatewayFor(bytes2(0x0000), _chainRef(otherChainId));
+        bytes memory aliceIdentityOnOtherChain = InteroperableAddress.formatEvmV1(otherChainId, address(aliceIdentity));
+        bytes memory payload =
+            _crossChainPayload(aliceIdentityOnOtherChain, address(aliceIdentity), block.timestamp + 1 hours);
+        gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(25)), aliceIdentityOnOtherChain, payload);
+
+        vm.prank(address(aliceIdentity));
+        onchainidSetup.idFactory.settlePendingCrossChainLink(aliceIdentityOnOtherChain, true);
+
+        assertEq(onchainidSetup.idFactory.getIdentity(aliceIdentityOnOtherChain), address(aliceIdentity));
+    }
+
+    /// @notice {isGateway} turns true once the gateway is trusted and stays true after it is untrusted.
+    function test_isGateway_staysTrueAfterTheGatewayIsUntrusted() public {
+        address gateway = makeAddr("formerGateway");
+        bytes memory chainReference = _chainRef(block.chainid + 1);
+        assertFalse(onchainidSetup.idFactory.isGateway(gateway), "never trusted");
+
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), chainReference, true);
+        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "trusted");
+
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setTrustedGateway(gateway, bytes2(0x0000), chainReference, false);
+        assertTrue(onchainidSetup.idFactory.isGateway(gateway), "untrusted, still a gateway");
+    }
+
+    /// @notice An outbound gateway is management-grade for identities, without opening
+    ///         {receiveMessage} for any origin.
+    function test_setOutboundGateway_makesTheGatewayManagementGradeWithoutTrustingIt() public {
+        address sendSideGateway = makeAddr("sendSideGateway");
+        bytes memory chainReference = _chainRef(block.chainid + 1);
+
+        vm.expectEmit(address(onchainidSetup.idFactory));
+        emit IIdentityFactory.OutboundGatewaySet(sendSideGateway, true, deployer);
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setOutboundGateway(sendSideGateway, true);
+
+        assertTrue(onchainidSetup.idFactory.isGateway(sendSideGateway), "outbound gateway");
+        assertFalse(
+            onchainidSetup.idFactory.isTrustedGateway(sendSideGateway, bytes2(0x0000), chainReference),
+            "not trusted for receiving"
+        );
+
+        vm.prank(deployer);
+        onchainidSetup.idFactory.setOutboundGateway(sendSideGateway, false);
+        assertFalse(onchainidSetup.idFactory.isGateway(sendSideGateway), "removed");
+    }
+
+    function test_setOutboundGateway_RevertWhen_TheCallerIsNotTheAdmin() public {
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(IAccessManaged.AccessManagedUnauthorized.selector, alice));
+        onchainidSetup.idFactory.setOutboundGateway(makeAddr("sendSideGateway"), true);
+    }
+
+    function test_setOutboundGateway_RevertWhen_TheGatewayIsZero() public {
+        vm.prank(deployer);
+        vm.expectRevert(Errors.ZeroAddress.selector);
+        onchainidSetup.idFactory.setOutboundGateway(address(0), true);
     }
 
     /// @notice Invariant behind the single-binding link rule: every single-binding

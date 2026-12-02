@@ -23,6 +23,7 @@
 pragma solidity ^0.8.28;
 
 import { KeyManager } from "./KeyManager.sol";
+import { IIdentityFactory } from "./factory/IIdentityFactory.sol";
 import { IKeyRegistry } from "./interface/IKeyRegistry.sol";
 import { Errors } from "./libraries/Errors.sol";
 import { hashAddress } from "./libraries/Hashing.sol";
@@ -271,16 +272,21 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     ///      The factory is management-grade because its wallet-binding calls (linkAccount,
     ///      revokeAccount, settlePendingCrossChainLink) change the identity's own bindings.
     function _isKeyAuthorizedToCallTarget(bytes32 keyHash, address target) private view returns (bool) {
-        uint256 requiredPurpose = isManagementTarget(target) ? KeyPurposes.MANAGEMENT : KeyPurposes.ACTION;
-        return _moduleKeyHasPurpose(keyHash, requiredPurpose);
+        // MANAGEMENT may call any target, so the factory is not asked.
+        if (_moduleKeyHasPurpose(keyHash, KeyPurposes.MANAGEMENT)) return true;
+
+        // Below MANAGEMENT, only ACTION, and never on a management-grade target.
+        if (isManagementTarget(target)) return false;
+        return _moduleKeyHasPurpose(keyHash, KeyPurposes.ACTION);
     }
 
     /// @notice Whether a call to `target` needs MANAGEMENT rather than ACTION. Management-grade
     ///         targets are the account itself, its factory (whose wallet-binding calls change the
     ///         identity's own bindings), the enshrined key registry (whose addKey/removeKey run
-    ///         under the account and rewrite its own key set), and the EntryPoint (which keeps the
-    ///         account's gas deposit and stake). Read by executor modules (e.g.
-    ///         {KeyApprovalModule}) so they match this dispatch guard.
+    ///         under the account and rewrite its own key set), the EntryPoint (which keeps the
+    ///         account's gas deposit and stake), and the gateways the factory knows (a message
+    ///         sent from the account proposes wallet links in its name). Read by executor modules
+    ///         (e.g. {KeyApprovalModule}) so they match this dispatch guard.
     /// @dev Target-level only (MANAGEMENT vs ACTION); it does not resolve per-selector granularity,
     ///      so callers that host selector-specific purposes handle those separately.
     /// @dev {ERC734Validator} keeps its own copy to avoid a call per user op; {IdentityFactory}
@@ -290,7 +296,7 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
         // OZ aliases target 0 to the account before dispatch; match that so the checks agree.
         if (target == address(0)) target = address(this);
         return target == address(this) || target == identityFactory() || target == registryModule()
-            || target == address(entryPoint());
+            || target == address(entryPoint()) || IIdentityFactory(identityFactory()).isGateway(target);
     }
 
     /// @notice The factory that deployed this identity. Implemented by the concrete account
