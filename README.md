@@ -85,7 +85,7 @@ Neither can be removed without giving up the shared registry and the shared upgr
 
 This relies on the standard EVM `CREATE2` derivation `keccak256(0xff, sender, salt, keccak256(initCode))`. Chains that deviate from this derivation produce different addresses. The most common case is **zkSync Era** (and other non-EVM-equivalent zkEVMs), which uses a different prefix byte and hashes bytecode and constructor inputs differently. Since `CREATE3` is built on `CREATE2`, this difference cascades: identities on zkSync will not match addresses on standard EVM chains, no matter which `CREATE3` implementation is used.
 
-**Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address committed in the factory's constructor, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
+**Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address the factory computes from its own address, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
 
 The factory offers two entry points:
 
@@ -96,9 +96,11 @@ Each identity type must be registered by an admin before it can be used, and acc
 
 ### Upgrading identities
 
-All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is not upgradeable: an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
+All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is a separate proxy, upgraded on its own (see below): an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
 
 **Deployments made before this check must not be upgraded to the current implementation.** Their registry has older `addKey` / `removeKey` signatures, so every key write would revert, and their factory does not have the check that would refuse the upgrade. Use a new deployment of the full stack instead.
+
+`IdentityFactory`, `ERC734Validator` and `ReputationRegistry` are each deployed behind an ERC-1967 proxy and upgraded through UUPS (`upgradeToAndCall`), gated by the AccessManager. Their state lives in ERC-7201 namespaces, so an upgrade keeps it. Identity and beacon addresses derive from the factory's proxy address, and the factory's EIP-712 domain names the proxy, so an upgrade moves no identity and invalidates no wallet link signature. Each proxy is initialized in the same transaction that deploys it; the implementations lock their own initializers. The factory keeps its contract creation in a linked library, `IdentityDeploymentLib`, to stay under the EIP-170 size limit: deploy the library first and link it into the factory implementation. The factory reaches it by DELEGATECALL, so beacon and identity addresses still derive from the factory proxy.
 
 ## ERC-1271 signatures
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.27;
 
+import { IdentityHelper } from "../helpers/IdentityHelper.sol";
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { MockEchoVerifier } from "../mocks/MockEchoVerifier.sol";
 import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
@@ -32,7 +33,11 @@ contract ERC734ValidatorTest is OnchainIDSetup {
     function setUp() public virtual override {
         super.setUp();
         (mgr, mgrPk) = makeAddrAndKey("erc734-mgr");
-        validator = new ERC734Validator(address(onchainidSetup.idFactory), address(onchainidSetup.reputationRegistry));
+        validator = IdentityHelper.deployERC734Validator(
+            address(onchainidSetup.accessManager),
+            address(onchainidSetup.idFactory),
+            address(onchainidSetup.reputationRegistry)
+        );
 
         // Install on alice with `mgr` seeded as the module's MANAGEMENT key.
         vm.prank(alice);

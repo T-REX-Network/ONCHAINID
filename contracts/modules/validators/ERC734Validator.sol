@@ -22,6 +22,9 @@
 
 pragma solidity ^0.8.28;
 
+import {
+    AccessManagedUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
 import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
 import { CallType, ERC7579Utils, Mode } from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import { IERC1271 } from "@openzeppelin/contracts/interfaces/IERC1271.sol";
@@ -34,6 +37,7 @@ import {
     MODULE_TYPE_EXECUTOR,
     MODULE_TYPE_FALLBACK
 } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import { Bytes } from "@openzeppelin/contracts/utils/Bytes.sol";
 import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
@@ -74,11 +78,20 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 /// @dev userOp signature wire format: `abi.encode(bytes signer, bytes signature)`, where
 ///      `signer` is ERC-7913 (20 bytes = EOA/1271, longer = `verifier(20) || key`). Storage is
 ///      ERC-7201 namespaced.
+/// @dev Deployed behind an ERC-1967 proxy and upgraded through UUPS, gated by the AccessManager.
+///      Identities enshrine the proxy address, so an upgrade reaches every identity at once.
 /// @dev ERC-7562: this module is a singleton, and the slots it reads during validation are
 ///      derived from the key hash, not from the account. Bundlers that enforce ERC-7562 therefore
 ///      accept an identity's user ops only if the identity is staked with the EntryPoint. See the
 ///      README, "Sending user operations (ERC-4337)".
-contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
+contract ERC734Validator is
+    ERC7579Validator,
+    IERC735,
+    IKeyRegistry,
+    IERC165,
+    AccessManagedUpgradeable,
+    UUPSUpgradeable
+{
 
     using EnumerableSet for EnumerableSet.UintSet;
     using EnumerableSet for EnumerableSet.Bytes32Set;
@@ -115,6 +128,12 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     /// @custom:storage-location erc7201:onchainid.validators.erc734-validator
     struct ModuleStorage {
         mapping(address account => AccountRegistry) registries;
+        /// @dev Factory whose type record identifies trusted claim issuer identities. Written
+        ///      once at initialization, no setter.
+        IIdentityFactory factory;
+        /// @dev Registry consulted by the trusted-issuer gate for the global claim-add threshold.
+        ///      Written once at initialization, no setter.
+        IReputationRegistry reputationRegistry;
     }
 
     /// @dev keccak256(abi.encode(uint256(keccak256("onchainid.validators.erc734-validator")) - 1)) & ~bytes32(uint256(0xff))
@@ -189,20 +208,31 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     /// @notice Emitted when `removeClaimFrom` removes this issuer's claim from another identity.
     event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
 
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param initialAuthority AccessManager that gates upgrades of this module. Reverts on zero.
+    /// @param identityFactory Factory whose type record gates trusted issuers. Reverts on zero.
+    /// @param registry Reputation registry for the claim-add threshold. Reverts on zero.
+    function initialize(address initialAuthority, address identityFactory, address registry) external initializer {
+        require(initialAuthority != address(0), Errors.ZeroAddress());
+        require(identityFactory != address(0), Errors.ZeroAddress());
+        require(registry != address(0), Errors.ZeroAddress());
+        __AccessManaged_init(initialAuthority);
+        _store().factory = IIdentityFactory(identityFactory);
+        _store().reputationRegistry = IReputationRegistry(registry);
+    }
+
     /// @notice Factory whose type record identifies trusted claim issuer identities.
-    IIdentityFactory public immutable factory;
+    function factory() public view returns (IIdentityFactory) {
+        return _store().factory;
+    }
 
     /// @notice Registry consulted by the trusted-issuer gate for the global
     ///         claim-add threshold.
-    IReputationRegistry public immutable reputationRegistry;
-
-    /// @param identityFactory Factory whose type record gates trusted issuers. Reverts on zero.
-    /// @param registry Reputation registry for the claim-add threshold. Reverts on zero.
-    constructor(address identityFactory, address registry) {
-        require(identityFactory != address(0), Errors.ZeroAddress());
-        require(registry != address(0), Errors.ZeroAddress());
-        factory = IIdentityFactory(identityFactory);
-        reputationRegistry = IReputationRegistry(registry);
+    function reputationRegistry() public view returns (IReputationRegistry) {
+        return _store().reputationRegistry;
     }
 
     // --- installation ----------------------------------------------------
@@ -565,7 +595,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // settlePendingCrossChainLink) change the identity's own bindings and are management-grade.
         // The factory is an external target, so without this an ACTION key could, for example,
         // terminally revoke one of the identity's wallets. MANAGEMENT already passed, so reject.
-        if (target == address(factory)) return false;
+        if (target == address(_store().factory)) return false;
 
         // EntryPoint-guard: it keeps the account's gas deposit and stake per caller, which an
         // ACTION key could otherwise withdraw or lock. This does not protect pending user ops:
@@ -704,7 +734,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     // --- ERC-735 claims --------------------------------------------------
     // The claim registry, folded into this module so keys and claims share one contract. Claim
     // state lives per account in the same registry as the keys. Reached via the account's fallback,
-    // so msg.sender is the identity and _msgSender() is the off-chain caller (ERC-2771 tail).
+    // so msg.sender is the identity and _claimCaller() is the off-chain caller (ERC-2771 tail).
     //
     // So the key holder has to call these directly. If the call arrives any other way, for example
     // relayed by the EntryPoint or dispatched by the account itself through an executor, nothing is
@@ -723,7 +753,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // CLAIM_SIGNER or CLAIM_ADDER can add a claim; so can a trusted issuer identity (see
         // below). Self-issued claims still need a real signature (checked by isClaimValid in
         // _addClaim), so CLAIM_ADDER cannot fake self-attestations.
-        address caller = _msgSender();
+        address caller = _claimCaller();
         // If the caller is this module itself, the call came from {addClaimTo}: the module made
         // the outbound call, so the target's fallback appended the module's own address as the
         // ERC-2771 caller. addClaimTo already checked that a MANAGEMENT key of `_issuer` started
@@ -797,8 +827,11 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      CLAIM_ISSUER (the record is written once at deploy, so it also proves factory
     ///      membership) and its reputation must meet the global claim-add threshold.
     function _requireTrustedIssuer(address issuer) internal view {
-        require(factory.identityTypeOf(issuer) == IdentityTypes.CLAIM_ISSUER, Errors.IdentityNotClaimIssuerType(issuer));
-        IReputationRegistry registry = reputationRegistry;
+        require(
+            _store().factory.identityTypeOf(issuer) == IdentityTypes.CLAIM_ISSUER,
+            Errors.IdentityNotClaimIssuerType(issuer)
+        );
+        IReputationRegistry registry = _store().reputationRegistry;
         uint128 score = registry.reputationOf(issuer);
         uint128 threshold = registry.claimAddThreshold();
         // A fresh registry reads 0 and 0 lets every score through. Refuse until it is set.
@@ -811,7 +844,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      the same (issuer, topic, ClaimData) and must sign a fresh claim to re-attest.
     function removeClaim(bytes32 _claimId) public returns (bool success) {
         address account = msg.sender;
-        address caller = _msgSender();
+        address caller = _claimCaller();
 
         AccountRegistry storage s = _store().registries[account];
         Structs.Claim storage c = s.claims[_claimId];
@@ -904,7 +937,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///         so a caller cannot pass the digest instead and revoke nothing.
     function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external {
         address account = msg.sender;
-        address caller = _msgSender();
+        address caller = _claimCaller();
         _requireManagement(account, caller);
         bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         require(!_store().registries[account].revokedClaims[claimStructHash], Errors.ClaimAlreadyRevoked());
@@ -967,7 +1000,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         IIdentity _identity
     ) external {
         address account = msg.sender;
-        address caller = _msgSender();
+        address caller = _claimCaller();
         _requireManagement(account, caller);
 
         require(
@@ -989,7 +1022,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///         CLAIM_SIGNER key, or when the issuer passes the trusted-issuer gate.
     function removeClaimFrom(uint256 _topic, IIdentity _identity) external {
         address account = msg.sender;
-        address caller = _msgSender();
+        address caller = _claimCaller();
         _requireManagement(account, caller);
 
         // The id is built from this issuer's address, so the target's removeClaim can only reach
@@ -1112,7 +1145,11 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      path that skips the fallback the last 20 bytes are just ABI arguments, so the caller
     ///      reads back as some address that holds no key and the call is refused. We ask for a
     ///      selector plus the tail, so a call too short to carry one uses `msg.sender` instead.
-    function _msgSender() internal view returns (address sender) {
+    function _authorizeUpgrade(address) internal override restricted { }
+
+    /// @dev Named apart from Context's `_msgSender`, which the AccessManager check on upgrades
+    ///      relies on: that check must read the real `msg.sender`, never a caller-supplied tail.
+    function _claimCaller() internal view returns (address sender) {
         if (msg.data.length >= 24) {
             // solhint-disable-next-line no-inline-assembly
             assembly ("memory-safe") {
