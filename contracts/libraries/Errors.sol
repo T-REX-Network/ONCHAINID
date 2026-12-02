@@ -269,6 +269,10 @@ library Errors {
     ///         module does not have: the registry does not answer `interfaceId` through ERC-165.
     error RegistryInterfaceNotSupported(address registry, bytes4 interfaceId);
 
+    /// @notice The candidate beacon implementation uses another EntryPoint than the one the
+    ///         registry module guards by its fixed address.
+    error ImplementationEntryPointMismatch(address implementation, address entryPoint);
+
     /// @notice The candidate beacon implementation reports a different version than the one
     ///         the upgrader committed to in {IdentityFactory.upgradeBeacon}.
     error ImplementationVersionMismatch(string expected, string actual);

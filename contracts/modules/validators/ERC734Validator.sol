@@ -65,8 +65,8 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 ///         The account calls `validateUserOp`; this module verifies the signature, checks the
 ///         signer is a registered key, and enforces the purpose the userOp needs.
 ///
-///         Constraint: the scoping rule guards this module's own address and the factory, but
-///         it does not know about other modules. A userOp from an ACTION signer that calls
+///         Constraint: the scoping rule guards this module's own address, the factory and the
+///         EntryPoint, but it does not know about other modules. A userOp from an ACTION signer that calls
 ///         `execute(someModule, ...)` reads as an external target here, so it validates. The
 ///         account then refuses to dispatch it ({SmartAccount-_authorizeCall} blocks every call
 ///         to an ERC-7579 module that is not a self-call), so the module is never reached.
@@ -548,6 +548,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      {_scopeAllows}, and ACTION was already required there, so this only decides targets:
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
+    ///        the EntryPoint                  -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
     function _targetAllowed(address account, address target) private view returns (bool) {
@@ -565,6 +566,13 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // The factory is an external target, so without this an ACTION key could, for example,
         // terminally revoke one of the identity's wallets. MANAGEMENT already passed, so reject.
         if (target == address(factory)) return false;
+
+        // EntryPoint-guard: it keeps the account's gas deposit and stake per caller, which an
+        // ACTION key could otherwise withdraw or lock. This does not protect pending user ops:
+        // keys share nonce lanes, so an ACTION key can still use up a user op's nonce with its
+        // own. Read as a constant to save a call per user op; the factory refuses an
+        // implementation on another EntryPoint.
+        if (target == address(ERC4337Utils.ENTRYPOINT_V09)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted
         // call (addKey, addClaim, etc.) needs MANAGEMENT, which already passed in _scopeAllows, so
