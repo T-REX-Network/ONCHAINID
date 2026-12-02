@@ -19,6 +19,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - Every user operation not signed by a MANAGEMENT key needs an ACTION key, and an empty batch is rejected.
 - Claim revocations are keyed on the claim's EIP-712 struct hash in the issuer's own set, not on the digest. `revokeClaimByDigest` and `isDigestRevoked` take the struct hash (`getClaimStructHash` on `ERC734Validator` computes it); a digest passed to them revokes nothing. Removing a claim never calls its issuer, so an issuer with a missing, malformed or gas-burning EIP-712 domain cannot make its claim unremovable.
 - `getClaimIdsByTopicPaginated(topic, start, end)` is replaced by `getClaimIdsByTopic(account, topic, start, end)` on `ERC734Validator`.
+- A call from an identity to a cross-chain gateway needs MANAGEMENT instead of ACTION, through an executor, the KeyApprovalModule or a user operation: a message the identity sends proposes wallet links in its name. A gateway counts when the factory lists it with `setOutboundGateway` or ever trusted it with `setTrustedGateway`. List every gateway identities send through on every chain where identities live. A factory without `isGateway` must not have its beacon upgraded to this implementation: deploy the full stack again.
 - `createIdentity` requires the caller to be the identity's only MANAGEMENT key (single-binding types excepted), the check `createIdentityFor` already ran. Keys with other purposes may still be passed for other signers.
 - Updated project event ABIs for subgraph indexing and audit attribution: key, claim, claim issuer, and module data events now carry caller attribution directly; `KeyAdded` also carries `signerData` and `clientData` directly.
 - Extended `Approved(address account, uint256 executionId, bool approved)` with trailing `address approver`, `PendingCrossChainLinkProposed(bytes account, address identity, uint256 expiry)` with trailing `address gateway` and `bytes32 receiveId`, and `BeaconUpgraded(address implementation)` with trailing `string version`.
@@ -31,6 +32,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - `IKeyRegistry`: the functions an identity calls on its key registry. `ERC734Validator` answers its ERC-165 id, `Identity.requiredRegistryInterface()` reports the id an implementation was built with, and `IdentityFactory` refuses a beacon implementation whose registry does not support it (`RegistryInterfaceNotSupported`).
 - Registry views on `ERC734Validator` that take the account explicitly: `getKeys`, `getClaimTopics` and `getClaimIdsByTopic`, each with a paged overload.
 - `getClaimStructHash` on `ERC734Validator`: the key claim revocations are stored under.
+- `setOutboundGateway(gateway, isOutbound)` on `IdentityFactory` (admin only, event `OutboundGatewaySet`) lists a gateway identities on this chain send through, without opening `receiveMessage` to it, and `isGateway(gateway)` reports whether a call to it is management-grade.
 - `CallDispatched(address target, uint256 value, bytes data, address caller)` for identity calls dispatched through the ERC-7579 execute path.
 - `ModuleInstallData(uint256 moduleTypeId, address module, bytes initData, address caller)` and `ModuleUninstallData(uint256 moduleTypeId, address module, bytes deInitData, address caller)` for module lifecycle data omitted by ERC-7579 events.
 - `KeyUsed(address account, bytes32 keyHash, bytes32 userOpHash)` for ERC-4337 validation attribution.
@@ -52,6 +54,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - A recovery scheduled before the RecoveryModule is uninstalled can no longer execute, including after a reinstall; the account can still cancel it.
 - At deploy, an Active link of the identity's own address to another identity is revoked first (`AccountRevoked`), so a deployed identity always resolves to itself.
 - The trusted-issuer claim path needs a MANAGEMENT key on the issuer, not just a trusted issuer identity.
+- An ACTION key can no longer link its identity's address on another chain to a different identity. The factory refuses an EVM wallet whose address is a factory identity on any chain, at delivery and on every link path (`CannotLinkFactoryIdentity`), and an identity the factory has no record of is stopped on its own chain, where the gateway call needs MANAGEMENT. An identity may still link its own address on another chain to itself.
 
 ### Removed
 
