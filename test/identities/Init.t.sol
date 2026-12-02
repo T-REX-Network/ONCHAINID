@@ -4,6 +4,7 @@ pragma solidity ^0.8.27;
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { Initializable } from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import { MODULE_TYPE_FALLBACK } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import { Identity } from "contracts/Identity.sol";
 import { IERC734 } from "contracts/interface/IERC734.sol";
@@ -57,6 +58,28 @@ contract InitTest is OnchainIDSetup {
         vm.prank(attacker);
         vm.expectRevert(Errors.IdentityInitializedOutsideDeploy.selector);
         Identity(payable(delegatingEoa)).initialize(IdentityTypes.INDIVIDUAL, attackerKeys, stockModules);
+    }
+
+    /// @notice A proxy deployed without init data can no longer be initialized afterwards, so
+    ///         nobody can claim it by initializing it first.
+    function test_initialize_RevertWhen_AProxyDeployedWithoutInitDataIsInitializedLater() public {
+        BeaconProxy uninitializedProxy = new BeaconProxy(onchainidSetup.idFactory.beacon(), "");
+
+        address attacker = makeAddr("attacker");
+        Structs.KeyParam[] memory attackerKeys = new Structs.KeyParam[](1);
+        attackerKeys[0] = Structs.KeyParam({
+            keyHash: keccak256(abi.encodePacked(attacker)),
+            purpose: KeyPurposes.MANAGEMENT,
+            keyType: KeyTypes.ECDSA,
+            signerData: abi.encodePacked(attacker),
+            clientData: ""
+        });
+        Structs.ModuleInstall[] memory stockModules =
+            onchainidSetup.idFactory.getIdentityTypeModules(IdentityTypes.INDIVIDUAL);
+
+        vm.prank(attacker);
+        vm.expectRevert(Errors.IdentityInitializedOutsideDeploy.selector);
+        Identity(payable(address(uninitializedProxy))).initialize(IdentityTypes.INDIVIDUAL, attackerKeys, stockModules);
     }
 
     function test_versionInitializedWhenDeployedAsRegularContract() public {

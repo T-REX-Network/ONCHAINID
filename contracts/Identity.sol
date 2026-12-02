@@ -144,7 +144,9 @@ contract Identity is Initializable, SmartAccount, ERC165 {
     /**
      * @notice Single-shot initializer. Sets the identity type, registers the supplied keys,
      *         and installs the supplied modules. Runs in the same frame as the proxy
-     *         constructor, with no external calls.
+     *         constructor, with no external calls. Reverts with {IdentityInitializedOutsideDeploy}
+     *         when called after deployment, so this implementation cannot serve as an EIP-7702
+     *         delegate.
      * @param _identityType The type of the identity (see {IdentityTypes}).
      * @param _keys Initial keys to register on the new identity.
      * @param _modules Initial modules to install on the new identity.
@@ -154,9 +156,10 @@ contract Identity is Initializable, SmartAccount, ERC165 {
         Structs.KeyParam[] calldata _keys,
         Structs.ModuleInstall[] calldata _modules
     ) external virtual initializer {
-        // An address has no code while its constructor runs, so this holds only inside the
-        // proxy constructor. Without it, an EOA that delegates to this implementation through
-        // EIP-7702 runs it on empty storage, and the first caller would choose its keys.
+        // An address has no code while its constructor runs, so this only passes during
+        // deployment (the factory runs it from the proxy constructor). It keeps a proxy deployed
+        // without init data from being initialized later, and an EOA that delegates here through
+        // EIP-7702 (whose code is the 23-byte delegation designator) from being initialized by anyone.
         require(address(this).code.length == 0, Errors.IdentityInitializedOutsideDeploy());
 
         // The account needs at least a validator (to verify signatures) or an executor
