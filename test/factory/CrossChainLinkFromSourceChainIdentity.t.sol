@@ -5,6 +5,7 @@ import { IdentityHelper } from "../helpers/IdentityHelper.sol";
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { MockTwoSidedERC7786Gateway } from "../mocks/MockTwoSidedERC7786Gateway.sol";
 import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
+import { ERC7579Utils, Execution } from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import { IAccount, PackedUserOperation } from "@openzeppelin/contracts/interfaces/IERC4337.sol";
 import { IERC7579Execution } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import { InteroperableAddress } from "@openzeppelin/contracts/utils/draft-InteroperableAddress.sol";
@@ -113,6 +114,18 @@ contract CrossChainLinkFromSourceChainIdentityTest is OnchainIDSetup {
         bytes memory callData = abi.encodeCall(
             IERC7579Execution.execute, (bytes32(0), abi.encodePacked(address(gateway), uint256(0), _proposalCall()))
         );
+
+        assertEq(_validate(callData), ERC4337Utils.SIG_VALIDATION_FAILED);
+    }
+
+    /// @notice The same call hidden in a batch behind a harmless call also fails validation.
+    function test_validateUserOp_RevertWhen_AnActionKeySignsABatchWithAMessageThroughAGateway() public {
+        vm.chainId(SOURCE_CHAIN);
+        Execution[] memory batch = new Execution[](2);
+        batch[0] = Execution({ target: makeAddr("harmlessTarget"), value: 0, callData: "" });
+        batch[1] = Execution({ target: address(gateway), value: 0, callData: _proposalCall() });
+        bytes32 batchMode = bytes32(abi.encodePacked(ERC7579Utils.CALLTYPE_BATCH));
+        bytes memory callData = abi.encodeCall(IERC7579Execution.execute, (batchMode, abi.encode(batch)));
 
         assertEq(_validate(callData), ERC4337Utils.SIG_VALIDATION_FAILED);
     }

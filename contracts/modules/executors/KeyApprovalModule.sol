@@ -185,12 +185,12 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
         // ACTION. Without this, an ACTION key could approve a queued factory call (e.g. terminally
         // revoke a wallet), a registry call (e.g. grant itself a MANAGEMENT key) or a gateway
         // message (a link proposal), dispatched under the module's MANAGEMENT key.
-        if (IIdentityAccount(account).isManagementTarget(execution.to)) {
-            require(
-                IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT),
-                Errors.SenderDoesNotHaveManagementKey()
-            );
-        } else {
+        // MANAGEMENT may approve any target, so the account is not asked; this is the same order
+        // as the account's own executor check.
+        bool approverHasManagement = IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT);
+        if (!approverHasManagement) {
+            bool targetIsManagementGrade = IIdentityAccount(account).isManagementTarget(execution.to);
+            require(!targetIsManagementGrade, Errors.SenderDoesNotHaveManagementKey());
             require(
                 IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.ACTION), Errors.SenderDoesNotHaveActionKey()
             );

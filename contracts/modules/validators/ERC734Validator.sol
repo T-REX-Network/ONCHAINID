@@ -568,8 +568,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
 
         // Gateway-guard: a message the account sends through a gateway carries the account as
         // its authenticated sender, and the factory on another chain takes that as the wallet's
-        // consent to a link. So it is management-grade. Reading the factory here is fine under
-        // ERC-7562 because identities that send user ops are staked (see the README).
+        // consent to a link. So it is management-grade. This reads factory storage that is not
+        // the account's, so, like the key reads above, it needs a staked identity or a bundler
+        // that does not enforce ERC-7562 (see the README).
         if (factory.isGateway(target)) return false;
 
         // An external target needs ACTION, which _scopeAllows already checked. A self-targeted

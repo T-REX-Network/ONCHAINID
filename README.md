@@ -68,6 +68,7 @@ Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enfor
 
 - The shared `ERC734Validator` keeps every account's keys in one nested mapping. The slots it reads during validation are derived from the key hash, so ERC-7562 does not count them as belonging to the account.
 - Each identity is a `BeaconProxy`, which reads its implementation from the shared beacon's storage on every call, `validateUserOp` included.
+- For a user operation signed below MANAGEMENT, `ERC734Validator` asks the factory whether each call target is a gateway (see Cross-chain links), which reads factory storage that is not the account's. An admin change to the gateway lists can also invalidate pending user operations at once.
 
 Neither can be removed without giving up the shared registry and the shared upgrade path, so the supported setups are:
 
@@ -92,7 +93,7 @@ The factory offers two entry points:
 
 Each identity type must be registered by an admin before it can be used, and access is controlled with OpenZeppelin's `AccessManager`.
 
-**Cross-chain links.** A wallet on another chain links to an identity by sending a proposal through an ERC-7786 gateway the factory trusts; the named identity then accepts it. An identity's address is never linked as a wallet of a different identity, on any chain. The factory refuses it when it knows the identity, but an identity created on another chain only has no record here. That case is stopped on the identity's own chain: a call from an identity to a gateway needs MANAGEMENT, because the message proposes links in the identity's name. A gateway counts when its factory trusts it for receiving (`setTrustedGateway`) or lists it for sending (`setOutboundGateway`). So list every gateway identities send through with `setOutboundGateway` on every chain where identities live, including a send-only chain, and add a new gateway there before removing the old one.
+**Cross-chain links.** A wallet on another chain links to an identity by sending a proposal through an ERC-7786 gateway the factory trusts; the named identity then accepts it. An ACTION key cannot link its identity's address to a different identity: the factory refuses such a link when it knows the identity, and an identity created on another chain only, which has no record here, is stopped on its own chain, where a call from the identity to a gateway needs MANAGEMENT because the message proposes links in its name. A MANAGEMENT key can still send such a proposal, and nothing undoes the link if that identity is later deployed here. A gateway counts when its factory trusts it for receiving (`setTrustedGateway`) or lists it for sending (`setOutboundGateway`). So list every gateway identities send through with `setOutboundGateway` on every chain where identities live, including a send-only chain, and remove one only once no factory on another chain trusts it any more. List a forwarder or router that sends in the identity's name too, and never trust a gateway that authenticates the sender by ERC-1271 signature.
 
 ### Upgrading identities
 

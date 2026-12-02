@@ -305,9 +305,15 @@ interface IIdentityFactory {
     /// @notice Add or remove a gateway identities on this chain send messages through. A message
     ///         an identity sends proposes wallet links in its name, so a call to the gateway needs
     ///         MANAGEMENT. List every such gateway on every chain where identities live, including
-    ///         a send-only chain, a send-side contract separate from the receiving one, and a new
-    ///         gateway before the old one is removed. Does not open {receiveMessage}.
-    ///         `restricted` via the AM.
+    ///         a send-only chain and a send-side contract separate from the receiving one. Remove
+    ///         a gateway only once no factory on another chain trusts it any more, or ACTION keys
+    ///         can send through it again. Does not open {receiveMessage}. `restricted` via the AM.
+    ///
+    ///         The guard covers the contract the identity calls. List every contract an identity
+    ///         calls to have a message sent in its name, not only the gateway: a forwarder or
+    ///         router that passes the identity on as sender must be listed too. A gateway that
+    ///         takes the sender's ERC-1271 signature instead of `msg.sender` must not be trusted,
+    ///         since ACTION keys can sign for the identity.
     function setOutboundGateway(address gateway, bool isOutbound) external;
 
     /// @notice Whether a call to `gateway` from an identity needs MANAGEMENT: it is listed with
