@@ -26,14 +26,24 @@ import { Errors } from "../../libraries/Errors.sol";
 import {
     ERC7579SocialRecoveryExecutor
 } from "@openzeppelin/accounts/modules/executors/ERC7579SocialRecoveryExecutor.sol";
+import {
+    CallType,
+    ERC7579Utils,
+    ExecType,
+    Execution,
+    Mode
+} from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
+import { IERC7579Execution } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 
 /// @title RecoveryModule
 /// @notice Social recovery for ONCHAINID identities. Wraps OZ's
 ///         {ERC7579SocialRecoveryExecutor} (vendored via soldeer from
 ///         OpenZeppelin/openzeppelin-accounts, commit 4ceb836d). Guardians, delay
-///         and execution all live upstream. The one thing added here is an
-///         install generation recorded on every schedule, so a recovery scheduled
-///         under a previous installation cannot execute after a reinstall.
+///         and execution all live upstream. Two things are added here: an install
+///         generation recorded on every schedule, so a recovery scheduled under a
+///         previous installation cannot execute after a reinstall, and a rule that
+///         a recovery runs in DEFAULT mode and never calls the account's own `execute`,
+///         so it either recovers or reverts.
 ///
 /// @dev    Why a wrapper.
 ///         The upstream contract is marked `abstract`, so we can't deploy it
@@ -116,6 +126,9 @@ contract RecoveryModule is ERC7579SocialRecoveryExecutor {
         ++_generation[msg.sender];
     }
 
+    /// @dev Anyone can run a ready recovery, and it is marked executed before it dispatches. So a
+    ///      failed recovery call must revert the whole run, or a caller that sends too little gas
+    ///      would use the recovery up without adding the key.
     function _scheduleAt(
         address account,
         bytes32 salt,
@@ -124,6 +137,17 @@ contract RecoveryModule is ERC7579SocialRecoveryExecutor {
         uint48 timepoint,
         uint32 delay
     ) internal override returns (bytes32 id) {
+        (CallType callType, ExecType execType,,) = ERC7579Utils.decodeMode(Mode.wrap(mode));
+
+        // In TRY mode the account swallows a failed call. Other call types can't be inspected below.
+        bool isDefaultMode = execType == ERC7579Utils.EXECTYPE_DEFAULT;
+        bool isSingleOrBatch = callType == ERC7579Utils.CALLTYPE_SINGLE || callType == ERC7579Utils.CALLTYPE_BATCH;
+        require(isDefaultMode && isSingleOrBatch, Errors.UnsupportedExecutionMode(mode));
+
+        // The account's own `execute` could run the real call in TRY mode, or through a module
+        // that catches its failure.
+        _requireNoCallToAccountExecute(account, callType, executionCalldata);
+
         id = super._scheduleAt(account, salt, mode, executionCalldata, timepoint, delay);
         _scheduledIn[id] = _generation[account];
     }
@@ -144,6 +168,38 @@ contract RecoveryModule is ERC7579SocialRecoveryExecutor {
         bool scheduledOnCurrentInstall = scheduledIn == _generation[account];
         require(neverScheduled || scheduledOnCurrentInstall, Errors.RecoveryScheduledUnderPreviousInstall(id));
         return super._execute(account, salt, mode, executionCalldata);
+    }
+
+    /// @dev Reverts if any call in the recovery targets the account's own `execute`.
+    function _requireNoCallToAccountExecute(address account, CallType callType, bytes calldata executionCalldata)
+        private
+        pure
+    {
+        if (callType == ERC7579Utils.CALLTYPE_SINGLE) {
+            (address target,, bytes calldata callData) = ERC7579Utils.decodeSingle(executionCalldata);
+            require(!_callsAccountExecute(account, target, callData), Errors.RecoveryCallsAccountExecute());
+            return;
+        }
+
+        // BATCH, the only other call type {_scheduleAt} accepts.
+        Execution[] calldata batch = ERC7579Utils.decodeBatch(executionCalldata);
+        for (uint256 i = 0; i < batch.length; i++) {
+            require(
+                !_callsAccountExecute(account, batch[i].target, batch[i].callData), Errors.RecoveryCallsAccountExecute()
+            );
+        }
+    }
+
+    /// @dev Whether one call targets the account's own `execute`.
+    function _callsAccountExecute(address account, address target, bytes calldata callData)
+        private
+        pure
+        returns (bool)
+    {
+        // The account runs a zero target against itself.
+        bool targetsTheAccount = target == account || target == address(0);
+        bool callsExecute = callData.length >= 4 && bytes4(callData[:4]) == IERC7579Execution.execute.selector;
+        return targetsTheAccount && callsExecute;
     }
 
 }
