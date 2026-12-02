@@ -30,6 +30,7 @@ import { ClaimSignerHelper } from "./helpers/ClaimSignerHelper.sol";
 import { OnchainIDSetup } from "./helpers/OnchainIDSetup.sol";
 import { MockLyingERC734Getter } from "./mocks/MockLyingERC734Getter.sol";
 import { MockStockECDSAValidator } from "./mocks/MockStockECDSAValidator.sol";
+import { MockStrictERC1271Wallet } from "./mocks/MockStrictERC1271Wallet.sol";
 
 /// @notice Coverage for the SmartAccount execution surface and ERC-734 purpose invariants.
 contract SmartAccountTest is OnchainIDSetup {
@@ -591,32 +592,49 @@ contract SmartAccountTest is OnchainIDSetup {
     /// @notice A MANAGEMENT-purpose module cannot use its onUninstall callback to grant itself a
     ///         key. The account strips the module's purposes before running onUninstall, so by the
     ///         time the callback re-enters addKey the module holds no MANAGEMENT and the grant fails.
-    ///         (The base runs onUninstall best-effort, so the uninstall itself still completes; the
-    ///         property that matters is that the evil key is never written.)
+    ///         The base runs onUninstall without catching reverts, so the failed grant reverts the
+    ///         whole uninstall: nothing is written, and the module stays installed with its key.
     function test_uninstallModule_reentrantOnUninstall_cannotGrantKey() public {
         ReentrantUninstaller evil = new ReentrantUninstaller();
+        bytes32 evilModuleKey = keccak256(abi.encodePacked(address(evil)));
 
         // Install as an executor holding MANAGEMENT (the dangerous shape KAM has).
         vm.startPrank(alice);
         aliceIdentity.installModule(MODULE_TYPE_EXECUTOR, address(evil), "");
         aliceIdentity.addKeyWithData(
-            keccak256(abi.encodePacked(address(evil))),
-            KeyPurposes.MANAGEMENT,
-            KeyTypes.MODULE,
-            abi.encodePacked(address(evil)),
-            ""
+            evilModuleKey, KeyPurposes.MANAGEMENT, KeyTypes.MODULE, abi.encodePacked(address(evil)), ""
         );
 
+        vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
         aliceIdentity.uninstallModule(MODULE_TYPE_EXECUTOR, address(evil), "");
         vm.stopPrank();
 
         // The attacker key was never granted: the re-entrant addKeyWithData ran without MANAGEMENT.
         (,, bytes32 storedEvil) = IERC734(address(aliceIdentity)).getKey(evil.evilKey());
         assertEq(storedEvil, bytes32(0), "re-entrant onUninstall must not grant a key");
+        assertTrue(
+            aliceIdentity.isModuleInstalled(MODULE_TYPE_EXECUTOR, address(evil), ""), "the uninstall was rolled back"
+        );
+    }
 
-        // And the module's own MANAGEMENT key is gone.
-        (,, bytes32 storedModule) = IERC734(address(aliceIdentity)).getKey(keccak256(abi.encodePacked(address(evil))));
-        assertEq(storedModule, bytes32(0), "uninstalled module keeps no MANAGEMENT");
+    /// @notice A module that blocks its own uninstall can still be made harmless: removing its
+    ///         key purposes leaves an executor that cannot dispatch any call.
+    function test_removeKey_disarmsAnExecutorThatBlocksItsUninstall() public {
+        ReentrantUninstaller evil = new ReentrantUninstaller();
+        bytes32 evilModuleKey = keccak256(abi.encodePacked(address(evil)));
+
+        vm.startPrank(alice);
+        aliceIdentity.installModule(MODULE_TYPE_EXECUTOR, address(evil), "");
+        aliceIdentity.addKeyWithData(
+            evilModuleKey, KeyPurposes.MANAGEMENT, KeyTypes.MODULE, abi.encodePacked(address(evil)), ""
+        );
+        aliceIdentity.removeKey(evilModuleKey, KeyPurposes.MANAGEMENT);
+        vm.stopPrank();
+
+        bytes memory anyCall = abi.encodePacked(makeAddr("anyTarget"), uint256(0), "");
+        vm.prank(address(evil));
+        vm.expectRevert(Errors.ExecutorPurposeNotAuthorized.selector);
+        aliceIdentity.executeFromExecutor(bytes32(0), anyCall);
     }
 
     /// How you upgrade a module with ERC 7579. Uninstall the old one, install the new one.
@@ -1152,6 +1170,36 @@ contract SmartAccountTest is OnchainIDSetup {
             IERC1271(address(aliceIdentity)).isValidSignature(digest, outerSig),
             IERC1271.isValidSignature.selector,
             "account must route isValidSignature to the prefixed validator"
+        );
+    }
+
+    /// @notice A contract key with a strict ABI decoder signs for the identity. Its signature is
+    ///         checked through OpenZeppelin's `SignatureChecker`, which must pad the signature
+    ///         bytes; the 5.7.0 release candidate did not, and such a key could never sign.
+    function test_isValidSignature_acceptsAContractKeyWithAStrictDecoder() public {
+        (address walletOwner, uint256 walletOwnerPk) = makeAddrAndKey("strictWalletOwner");
+        MockStrictERC1271Wallet strictWallet = new MockStrictERC1271Wallet(walletOwner);
+        vm.prank(alice);
+        aliceIdentity.addKeyWithData(
+            keccak256(abi.encodePacked(address(strictWallet))),
+            KeyPurposes.ACTION,
+            KeyTypes.ECDSA,
+            abi.encodePacked(address(strictWallet)),
+            ""
+        );
+
+        bytes32 digest = keccak256("strict-decoder");
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletOwnerPk, digest);
+        bytes memory walletSignature = abi.encodePacked(r, s, v);
+        bytes memory identitySignature = abi.encodePacked(
+            address(onchainidSetup.signatureValidator),
+            abi.encode(abi.encodePacked(address(strictWallet)), walletSignature)
+        );
+
+        assertEq(
+            IERC1271(address(aliceIdentity)).isValidSignature(digest, identitySignature),
+            IERC1271.isValidSignature.selector,
+            "a strict ERC-1271 key must be able to sign"
         );
     }
 

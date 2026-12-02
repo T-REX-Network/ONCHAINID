@@ -13,12 +13,14 @@ contract MockERC7786Gateway {
 
     /// @notice Forward a synthetic cross-chain message to a recipient. The recipient
     ///         is expected to authorize this contract as a trusted gateway and then
-    ///         decode the payload itself.
+    ///         decode the payload itself. Any ether sent along is forwarded, as ERC-7786
+    ///         lets a gateway do.
     function deliver(address recipient, bytes32 receiveId, bytes calldata sender, bytes calldata payload)
         external
+        payable
         returns (bytes4)
     {
-        return IERC7786Recipient(recipient).receiveMessage(receiveId, sender, payload);
+        return IERC7786Recipient(recipient).receiveMessage{ value: msg.value }(receiveId, sender, payload);
     }
 
 }
