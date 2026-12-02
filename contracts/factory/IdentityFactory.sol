@@ -525,6 +525,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         internal
         override
     {
+        // OZ's receiveMessage is payable, but nothing here can send ether back out.
+        require(msg.value == 0, Errors.CrossChainMessageWithValue(msg.value));
+
         (bytes memory walletEnvelope, address identity, uint256 expiry) = abi.decode(payload, (bytes, address, uint256));
 
         // The wallet must originate the bridge call itself. `sender` is the

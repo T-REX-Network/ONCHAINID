@@ -825,6 +825,41 @@ contract RecoveryModuleTest is OnchainIDSetup {
         );
     }
 
+    /// @notice Uninstalling clears every guardian or reverts. With 24 guardians, the lowest gas
+    ///         limit at which the uninstall succeeds still leaves no guardian behind.
+    function test_uninstallModule_atTheLowestGasThatSucceeds_leavesNoGuardian() public {
+        uint256 guardianCount = 24;
+        RecoveryModule largeRecovery = new RecoveryModule();
+        bytes[] memory guardians = new bytes[](guardianCount);
+        uint64[] memory weights = new uint64[](guardianCount);
+        for (uint256 i = 0; i < guardianCount; i++) {
+            guardians[i] = abi.encodePacked(makeAddr(string(abi.encodePacked("guardian", vm.toString(i)))));
+            weights[i] = 1;
+        }
+        bytes memory execArgs = abi.encodePacked(DELAY, EXPIRATION);
+        bytes memory msigArgs = abi.encode(guardians, THRESHOLD, weights);
+        bytes memory installData =
+            abi.encodePacked(uint16(execArgs.length), execArgs, uint16(msigArgs.length), msigArgs);
+        vm.prank(alice);
+        aliceIdentity.installModule(2, address(largeRecovery), installData);
+        assertEq(largeRecovery.getGuardianCount(address(aliceIdentity)), guardianCount);
+
+        // Raise the gas limit until the uninstall succeeds; every failed try is rolled back.
+        bytes memory uninstallCall = abi.encodeCall(aliceIdentity.uninstallModule, (2, address(largeRecovery), ""));
+        bool uninstalled = false;
+        for (uint256 gasLimit = 50_000; !uninstalled && gasLimit < 2_000_000; gasLimit += 1000) {
+            uint256 snapshotId = vm.snapshotState();
+            vm.cool(address(largeRecovery)); // cold storage, as in a real transaction
+            vm.prank(alice);
+            (uninstalled,) = address(aliceIdentity).call{ gas: gasLimit }(uninstallCall);
+            if (!uninstalled) vm.revertToState(snapshotId);
+        }
+
+        assertTrue(uninstalled, "the uninstall succeeded at some gas limit");
+        assertFalse(aliceIdentity.isModuleInstalled(2, address(largeRecovery), ""), "uninstalled");
+        assertEq(largeRecovery.getGuardianCount(address(aliceIdentity)), 0, "no guardian left behind");
+    }
+
     // ---- helpers ----
 
     /// @dev Installs the module on `identity` with the setUp guardian config and registers its

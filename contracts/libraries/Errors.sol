@@ -173,6 +173,12 @@ library Errors {
     ///         Local wallets link through {linkAccount} with a signature.
     error CrossChainLinkForLocalWallet(bytes wallet);
 
+    /// @notice Reverts when a gateway delivers a cross-chain proposal with ether attached. The
+    ///         factory has no use for it and no way to send it back out. The value is part of
+    ///         the message, so it can never be delivered; the wallet sends a new proposal
+    ///         without value.
+    error CrossChainMessageWithValue(uint256 value);
+
     /// @notice Reverts when {linkAccount} gets an envelope whose chain type is not
     ///         eip-155. The signature path can only verify EVM signers; foreign
     ///         wallets go through the ERC-7786 cross-chain path.

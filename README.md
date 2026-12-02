@@ -62,6 +62,8 @@ Modules follow the ERC-7579 standard and are installed per identity:
 - **`RecoveryModule`** — social recovery for an identity (see notes below).
 - **`EASClaimIssuer`** — a stateless claim issuer that reads [EAS](https://attest.org) attestations live (see notes below).
 
+**A module can refuse to be uninstalled.** If a module's `onUninstall` reverts, the uninstall reverts, and the DELEGATECALL OpenZeppelin documents as the way out is refused by the account. An executor can still be disarmed by removing its MODULE key, but a validator or a fallback handler stays installed, and a validator keeps validating user operations. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
+
 ## Sending user operations (ERC-4337)
 
 Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enforce the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) validation rules (public-mempool bundlers do) reject the user operations of an **unstaked** identity. Identities are unstaked by default. Validating a user operation breaks two of ERC-7562's storage rules for unstaked accounts:

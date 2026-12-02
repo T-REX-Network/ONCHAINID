@@ -2000,6 +2000,21 @@ contract IdentityFactoryTest is OnchainIDSetup {
         gateway.deliver(address(onchainidSetup.idFactory), bytes32(uint256(3)), solanaEnv, payload);
     }
 
+    /// @notice A proposal delivered with ether attached is refused. The factory has no use for
+    ///         the ether and no function that sends it back out, so it would be locked.
+    function test_crossChain_RevertWhen_TheGatewayAttachesEther() public {
+        MockERC7786Gateway gateway = _deployTrustedGateway();
+        bytes memory solanaEnv = _nonEvmEnvelope(makeAddr("solanaSignerWithValue"));
+        bytes memory payload = _crossChainPayload(solanaEnv, address(aliceIdentity), block.timestamp + 1 hours);
+        uint256 attachedValue = 1 ether;
+        vm.deal(address(this), attachedValue);
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.CrossChainMessageWithValue.selector, attachedValue));
+        gateway.deliver{ value: attachedValue }(
+            address(onchainidSetup.idFactory), bytes32(uint256(30)), solanaEnv, payload
+        );
+    }
+
     /// @notice Only the identity named in the proposal can finalize it. A different
     ///         identity calling settlePendingCrossChainLink is rejected — that's the
     ///         identity-ownership half of the proof.
