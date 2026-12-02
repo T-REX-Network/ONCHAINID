@@ -24,6 +24,7 @@ pragma solidity ^0.8.27;
 
 import { AccessManaged } from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
 import { IAccessManager } from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
 import { Nonces } from "@openzeppelin/contracts/utils/Nonces.sol";
 import { EIP712 } from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
@@ -255,6 +256,14 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         require(
             ERC165Checker.supportsInterface(registry, requiredInterface),
             Errors.RegistryInterfaceNotSupported(registry, requiredInterface)
+        );
+
+        // The registry outlives the implementation and keeps ACTION keys off the EntryPoint by
+        // its fixed address, so an implementation on another EntryPoint would escape that guard.
+        address entryPoint = address(Identity(payable(implementation)).entryPoint());
+        require(
+            entryPoint == address(ERC4337Utils.ENTRYPOINT_V09),
+            Errors.ImplementationEntryPointMismatch(implementation, entryPoint)
         );
     }
 
@@ -540,6 +549,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         internal
         override
     {
+        // OZ's receiveMessage is payable, but nothing here can send ether back out.
+        require(msg.value == 0, Errors.CrossChainMessageWithValue(msg.value));
+
         (bytes memory walletEnvelope, address identity, uint256 expiry) = abi.decode(payload, (bytes, address, uint256));
 
         // The wallet must originate the bridge call itself. `sender` is the

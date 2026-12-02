@@ -66,9 +66,9 @@ import { ERC7579Validator } from "./ERC7579Validator.sol";
 ///         signer is a registered key, and enforces the purpose the userOp needs.
 ///
 ///         Constraint: the scoping rule guards this module's own address, the factory and the
-///         gateways the factory knows, but it does not know about other modules. A userOp from
-///         an ACTION signer that calls `execute(someModule, ...)` reads as an external target
-///         here, so it validates. The account then refuses to dispatch it
+///         EntryPoint and the gateways the factory knows, but it does not know about other
+///         modules. A userOp from an ACTION signer that calls `execute(someModule, ...)` reads as
+///         an external target here, so it validates. The account then refuses to dispatch it
 ///         ({SmartAccount-_authorizeCall} blocks every call to an ERC-7579 module that is not a
 ///         self-call), so the module is never reached.
 ///
@@ -101,7 +101,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      (see {_addKey}), so that set holds signer keys only. Module keys still appear under
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
-    ///      least one claim; it is appended last so the fields before it keep their slots.
+    ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
+    ///      pushed through {addClaimTo} per subject and topic. New fields are appended last so
+    ///      the fields before them keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -110,6 +112,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         mapping(uint256 topic => EnumerableSet.Bytes32Set) claimsByTopic;
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
+        mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -178,7 +181,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
 
     /// @notice Emitted when a claim is marked revoked by the issuer. Holder-side removals
     ///         emit `ClaimRemoved` (from IERC735) instead.
-    event ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address caller);
+    event ClaimRevoked(
+        bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller
+    );
 
     /// @notice Emitted when `addClaimTo` successfully writes a claim to another identity.
     event ClaimAddedTo(
@@ -235,10 +240,10 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             || moduleTypeId == MODULE_TYPE_FALLBACK;
     }
 
-    /// @dev No-op by design: the registry is durable (see {onInstall}), and this hook can be
-    ///      bypassed by a gas-starved `callNoReturn` anyway, so nothing may depend on it running.
-    ///      Uninstalling leaves the keys in place, which is intended: the enshrined registry
-    ///      keeps serving the account's ERC-734 reads whether or not this module is installed.
+    /// @dev No-op by design: the registry is durable (see {onInstall}), so nothing may depend on
+    ///      this hook running. Uninstalling leaves the keys in place, which is intended: the
+    ///      enshrined registry keeps serving the account's ERC-734 reads whether or not this
+    ///      module is installed.
     function onUninstall(
         bytes calldata /* data */
     )
@@ -547,6 +552,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      {_scopeAllows}, and ACTION was already required there, so this only decides targets:
     ///        this module (the key registry)  -> no, MANAGEMENT only
     ///        the factory                     -> no, MANAGEMENT only
+    ///        the EntryPoint                  -> no, MANAGEMENT only
     ///        a gateway the factory knows     -> no, MANAGEMENT only
     ///        the account itself              -> no, MANAGEMENT only
     ///        any other target                -> yes
@@ -565,6 +571,13 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // The factory is an external target, so without this an ACTION key could, for example,
         // terminally revoke one of the identity's wallets. MANAGEMENT already passed, so reject.
         if (target == address(factory)) return false;
+
+        // EntryPoint-guard: it keeps the account's gas deposit and stake per caller, which an
+        // ACTION key could otherwise withdraw or lock. This does not protect pending user ops:
+        // keys share nonce lanes, so an ACTION key can still use up a user op's nonce with its
+        // own. Read as a constant to save a call per user op; the factory refuses an
+        // implementation on another EntryPoint.
+        if (target == address(ERC4337Utils.ENTRYPOINT_V09)) return false;
 
         // Gateway-guard: a message the account sends through a gateway carries the account as
         // its authenticated sender, and the factory on another chain takes that as the wallet's
@@ -781,6 +794,15 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         AccountRegistry storage s = _store().registries[account];
         claimId = keccak256(abi.encode(issuer, topic));
 
+        // The holder keeps one claim per issuer and topic, so a stored one is replaced. Revoke it,
+        // as removeClaim does, or the holder could put it back while it is still signed.
+        bool replacesAStoredClaim = s.claims[claimId].topic != 0;
+        if (replacesAStoredClaim) {
+            bytes32 storedClaimStructHash = _getClaimStructHash(account, topic, s.claims[claimId].data);
+            bytes32 newClaimStructHash = _getClaimStructHash(account, topic, data);
+            _revokeReplacedClaim(issuer, account, topic, storedClaimStructHash, newClaimStructHash, caller);
+        }
+
         s.claims[claimId] =
             Structs.Claim({ topic: topic, scheme: scheme, issuer: issuer, signature: signature, data: data, uri: uri });
 
@@ -790,6 +812,28 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         } else {
             emit ClaimChanged(account, claimId, topic, scheme, issuer, signature, data, uri, caller);
         }
+    }
+
+    /// @dev Revokes `replacedClaimStructHash`, a claim on `subject` and `topic`, on the issuer's
+    ///      set when a different claim replaces it.
+    function _revokeReplacedClaim(
+        address issuer,
+        address subject,
+        uint256 topic,
+        bytes32 replacedClaimStructHash,
+        bytes32 newClaimStructHash,
+        address caller
+    ) private {
+        // No claim before, or the same claim again: nothing is replaced.
+        if (replacedClaimStructHash == bytes32(0)) return;
+        if (replacedClaimStructHash == newClaimStructHash) return;
+
+        // Already revoked, for instance by the issuer or by the other replacement path.
+        AccountRegistry storage issuerRegistry = _store().registries[issuer];
+        if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
+
+        issuerRegistry.revokedClaims[replacedClaimStructHash] = true;
+        emit ClaimRevoked(replacedClaimStructHash, issuer, subject, topic, caller);
     }
 
     /// @dev Trusted-issuer gate. The issuer must be recorded by the factory as type
@@ -897,22 +941,28 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return _store().registries[account].claimsByTopic[topic].values(start, end);
     }
 
-    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Takes the claim's
-    ///         EIP-712 struct hash ({getClaimStructHash}), not the digest, so a revocation
-    ///         survives a change of the issuer's domain.
-    function revokeClaimByDigest(bytes32 claimStructHash) external {
+    /// @notice Mark a claim revoked. Issuer-side revocation entry point. Revocations are keyed
+    ///         on the claim's EIP-712 struct hash ({getClaimStructHash}), not the digest, so a
+    ///         revocation survives a change of the issuer's domain. The hash is computed here,
+    ///         so a caller cannot pass the digest instead and revoke nothing.
+    function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external {
         address account = msg.sender;
         address caller = _msgSender();
         _requireManagement(account, caller);
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         require(!_store().registries[account].revokedClaims[claimStructHash], Errors.ClaimAlreadyRevoked());
 
         _store().registries[account].revokedClaims[claimStructHash] = true;
-        emit ClaimRevoked(claimStructHash, account, caller);
+        emit ClaimRevoked(claimStructHash, account, _subject, _topic, caller);
     }
 
-    /// @notice True if the claim with this struct hash was revoked by the calling issuer (via
-    ///         revoke or removal).
-    function isDigestRevoked(bytes32 claimStructHash) public view returns (bool) {
+    /// @notice True if the claim was revoked by the calling issuer (via revoke or removal).
+    function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
+        external
+        view
+        returns (bool)
+    {
+        bytes32 claimStructHash = _getClaimStructHash(_subject, _topic, _data);
         return _store().registries[msg.sender].revokedClaims[claimStructHash];
     }
 
@@ -968,6 +1018,15 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             Errors.InvalidClaim()
         );
 
+        // The target's addClaim also revokes the claim it overwrites, but only if it routes
+        // addClaim to this module, which the holder controls. So revoke here too, on this
+        // issuer's own set, the claim it last pushed to the same subject and topic.
+        AccountRegistry storage issuerRegistry = _store().registries[account];
+        bytes32 lastClaimStructHash = issuerRegistry.lastClaimAddedTo[address(_identity)][_topic];
+        bytes32 claimStructHash = _getClaimStructHash(address(_identity), _topic, _data);
+        _revokeReplacedClaim(account, address(_identity), _topic, lastClaimStructHash, claimStructHash, caller);
+        issuerRegistry.lastClaimAddedTo[address(_identity)][_topic] = claimStructHash;
+
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,
         // passed here as the issuer. This and {removeClaimFrom} must stay the module's only
@@ -998,8 +1057,8 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         return keccak256(abi.encode(_METADATA_TYPEHASH, _scheme, keccak256(bytes(_uri))));
     }
 
-    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaimByDigest}
-    ///         and {isDigestRevoked} take. Unlike {getClaimHash} it has no domain in it, so it is
+    /// @notice The EIP-712 struct hash of a claim on `_subject`: the value {revokeClaim} and
+    ///         {isClaimRevoked} compute. Unlike {getClaimHash} it has no domain in it, so it is
     ///         the same for every issuer.
     function getClaimStructHash(address _subject, uint256 _topic, Structs.ClaimData memory _data)
         public
