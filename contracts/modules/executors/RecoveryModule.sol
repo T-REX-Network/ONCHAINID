@@ -139,8 +139,10 @@ contract RecoveryModule is ERC7579SocialRecoveryExecutor {
     ) internal override returns (bytes32 id) {
         (CallType callType, ExecType execType,,) = ERC7579Utils.decodeMode(Mode.wrap(mode));
 
-        // In TRY mode the account swallows a failed call.
-        require(execType == ERC7579Utils.EXECTYPE_DEFAULT, Errors.UnsupportedExecutionMode(mode));
+        // In TRY mode the account swallows a failed call. Other call types can't be inspected below.
+        bool isDefaultMode = execType == ERC7579Utils.EXECTYPE_DEFAULT;
+        bool isSingleOrBatch = callType == ERC7579Utils.CALLTYPE_SINGLE || callType == ERC7579Utils.CALLTYPE_BATCH;
+        require(isDefaultMode && isSingleOrBatch, Errors.UnsupportedExecutionMode(mode));
 
         // The account's own `execute` could run the real call in TRY mode, or through a module
         // that catches its failure.
@@ -179,17 +181,13 @@ contract RecoveryModule is ERC7579SocialRecoveryExecutor {
             return;
         }
 
-        if (callType == ERC7579Utils.CALLTYPE_BATCH) {
-            Execution[] calldata batch = ERC7579Utils.decodeBatch(executionCalldata);
-            for (uint256 i = 0; i < batch.length; i++) {
-                require(
-                    !_callsAccountExecute(account, batch[i].target, batch[i].callData),
-                    Errors.RecoveryCallsAccountExecute()
-                );
-            }
+        // BATCH, the only other call type {_scheduleAt} accepts.
+        Execution[] calldata batch = ERC7579Utils.decodeBatch(executionCalldata);
+        for (uint256 i = 0; i < batch.length; i++) {
+            require(
+                !_callsAccountExecute(account, batch[i].target, batch[i].callData), Errors.RecoveryCallsAccountExecute()
+            );
         }
-
-        // Other call types are refused by the account when the recovery runs.
     }
 
     /// @dev Whether one call targets the account's own `execute`.

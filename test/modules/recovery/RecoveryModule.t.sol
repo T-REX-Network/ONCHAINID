@@ -869,6 +869,19 @@ contract RecoveryModuleTest is OnchainIDSetup {
         recovery.startRecovery(address(aliceIdentity), salt, batchMode, recoveryData, approvals);
     }
 
+    /// @notice A DELEGATECALL recovery is refused at scheduling: its target runs as the account,
+    ///         so the module cannot inspect what it does.
+    function test_startRecovery_RevertWhen_GuardiansApproveADelegateCall() public {
+        bytes32 salt = bytes32(uint256(50));
+        bytes32 delegateCallMode = bytes32(abi.encodePacked(ERC7579Utils.CALLTYPE_DELEGATECALL));
+        bytes memory recoveryData = abi.encodePacked(makeAddr("delegateTarget"), "");
+        bytes memory approvals =
+            _guardianBundle(_scheduleDigest(address(aliceIdentity), salt, delegateCallMode, recoveryData));
+
+        vm.expectRevert(abi.encodeWithSelector(Errors.UnsupportedExecutionMode.selector, delegateCallMode));
+        recovery.startRecovery(address(aliceIdentity), salt, delegateCallMode, recoveryData, approvals);
+    }
+
     // ---- helpers ----
 
     /// @dev Installs the module on `identity` with the setUp guardian config and registers its
