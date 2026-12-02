@@ -3,9 +3,13 @@ pragma solidity ^0.8.27;
 
 import { ClaimSignerHelper } from "../../helpers/ClaimSignerHelper.sol";
 import { OnchainIDSetup } from "../../helpers/OnchainIDSetup.sol";
+import {
+    AccountERC7579Upgradeable
+} from "@openzeppelin/contracts-upgradeable/account/extensions/draft-AccountERC7579Upgradeable.sol";
 import { IClaimIssuer } from "contracts/interface/IClaimIssuer.sol";
 import { IIdentity } from "contracts/interface/IIdentity.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
+import { ERC734Validator } from "contracts/modules/validators/ERC734Validator.sol";
 
 /// @notice Revocations are keyed on the claim's EIP-712 struct hash in the issuer's own set.
 ///
@@ -21,7 +25,11 @@ contract ClaimRevocationTest is OnchainIDSetup {
         IIdentity(address(aliceIdentity)).removeClaim(aliceClaim666.id);
 
         vm.prank(claimIssuerOwner);
-        assertTrue(IClaimIssuer(address(claimIssuer)).isDigestRevoked(claimStructHash), "issuer must see it revoked");
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimRevoked(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data),
+            "issuer must see it revoked"
+        );
         assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Revoked));
     }
 
@@ -42,18 +50,18 @@ contract ClaimRevocationTest is OnchainIDSetup {
         vm.stopPrank();
     }
 
-    function test_revokeClaimByDigest_withTheStructHash_revokesTheClaim() public {
-        bytes32 claimStructHash =
-            ClaimSignerHelper.claimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
+    function test_revokeClaim_revokesTheClaim() public {
         assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Valid));
 
         vm.prank(claimIssuerOwner);
-        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(claimStructHash);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
 
         assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Revoked));
     }
 
-    function test_getClaimStructHash_isTheValueRevocationsAreKeyedOn() public {
+    /// @notice The revocation is recorded under the struct hash {getClaimStructHash} returns, the
+    ///         value {isClaimRevoked} reads, and announced with it, the subject and the topic.
+    function test_revokeClaim_marksTheStructHashRevoked() public {
         bytes32 claimStructHash = onchainidSetup.signatureValidator
             .getClaimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
         assertEq(
@@ -61,21 +69,53 @@ contract ClaimRevocationTest is OnchainIDSetup {
             ClaimSignerHelper.claimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data)
         );
 
-        vm.prank(claimIssuerOwner);
-        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(claimStructHash);
+        vm.expectEmit(address(onchainidSetup.signatureValidator));
+        emit ERC734Validator.ClaimRevoked(
+            claimStructHash, address(claimIssuer), address(aliceIdentity), aliceClaim666.topic, claimIssuerOwner
+        );
+        vm.startPrank(claimIssuerOwner);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
 
-        assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Revoked));
+        assertTrue(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimRevoked(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data),
+            "issuer must see it revoked"
+        );
+        vm.stopPrank();
     }
 
-    function test_revokeClaimByDigest_RevertWhen_TheClaimIsAlreadyRevoked() public {
-        bytes32 claimStructHash =
-            ClaimSignerHelper.claimStructHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
-
+    function test_revokeClaim_RevertWhen_TheClaimIsAlreadyRevoked() public {
         vm.startPrank(claimIssuerOwner);
-        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(claimStructHash);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
         vm.expectRevert(Errors.ClaimAlreadyRevoked.selector);
-        IClaimIssuer(address(claimIssuer)).revokeClaimByDigest(claimStructHash);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
         vm.stopPrank();
+    }
+
+    /// @notice Only a MANAGEMENT key of the issuer may revoke.
+    function test_revokeClaim_RevertWhen_TheCallerHasNoManagementKeyOnTheIssuer() public {
+        vm.prank(makeAddr("stranger"));
+        vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
+        IClaimIssuer(address(claimIssuer)).revokeClaim(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
+    }
+
+    /// @notice A caller written for 3.0 passes the digest from `getClaimHash` to the old
+    ///         `revokeClaimByDigest`. That selector is gone, so the call reverts instead of
+    ///         succeeding and revoking nothing.
+    function test_revokeClaimByDigest_RevertWhen_ACallerStillUsesTheOldEntryPoint() public {
+        bytes32 digest = IIdentity(address(claimIssuer))
+            .getClaimHash(address(aliceIdentity), aliceClaim666.topic, aliceClaim666.data);
+
+        bytes4 oldSelector = bytes4(keccak256("revokeClaimByDigest(bytes32)"));
+        bytes memory missingHandlerError =
+            abi.encodeWithSelector(AccountERC7579Upgradeable.ERC7579MissingFallbackHandler.selector, oldSelector);
+
+        vm.prank(claimIssuerOwner);
+        (bool success, bytes memory returnData) = address(claimIssuer).call(abi.encodeWithSelector(oldSelector, digest));
+
+        assertFalse(success, "the old entry point must not succeed");
+        assertEq(returnData, missingHandlerError, "no module handles the old selector");
+        assertEq(uint256(_aliceClaim666Status()), uint256(IClaimIssuer.ClaimStatus.Valid));
     }
 
     /// @notice A claim alice issued about herself, with the same topic and data as a claim from
