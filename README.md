@@ -131,8 +131,6 @@ A signed claim stays valid until it expires or its issuer revokes it. A holder k
 - **Recovery is delayed and can be cancelled.** A scheduled recovery only executes after a delay window, and it can be cancelled either by the account itself or by a guardian quorum before it runs.
 - **Signatures are scoped to one identity and one module.** Each recovery request is signed against that identity's EIP-712 domain and commits to the module address, so signatures cannot be replayed against a different identity or a different module deployment.
 
-> Because it depends on the private `openzeppelin-accounts` repository, building this repo requires read access to that repository (see below).
-
 ## EAS adapter integration notes
 
 `EASClaimIssuer` is a stateless `IClaimIssuer` that resolves claims by reading [EAS](https://attest.org) attestations live. Integrators — token issuers, compliance officers, and front-end developers — should be aware of three behaviors that are intentional design decisions, not bugs:
@@ -149,7 +147,6 @@ This is a [Foundry](https://book.getfoundry.sh) project. Solidity `0.8.30`, EVM 
 
 - [Foundry](https://book.getfoundry.sh/getting-started/installation) (`forge`)
 - Node.js and npm (used only for git hooks and to run `forge soldeer install`)
-- Read access to the private `openzeppelin-accounts` repository. `forge soldeer install` clones it, so git must be authenticated. In CI this is done with a repository secret; locally your normal GitHub git credentials are enough.
 
 ### Install
 
