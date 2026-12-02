@@ -100,7 +100,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
     ///      (see {_addKey}), so that set holds signer keys only. Module keys still appear under
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
-    ///      least one claim; it is appended last so the fields before it keep their slots.
+    ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
+    ///      pushed through {addClaimTo} per subject and topic. New fields are appended last so
+    ///      the fields before them keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -109,6 +111,7 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         mapping(uint256 topic => EnumerableSet.Bytes32Set) claimsByTopic;
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
+        mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -776,7 +779,9 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         // as removeClaim does, or the holder could put it back while it is still signed.
         bool replacesAStoredClaim = s.claims[claimId].topic != 0;
         if (replacesAStoredClaim) {
-            _revokeReplacedClaim(account, issuer, topic, s.claims[claimId].data, data, caller);
+            bytes32 storedClaimStructHash = _getClaimStructHash(account, topic, s.claims[claimId].data);
+            bytes32 newClaimStructHash = _getClaimStructHash(account, topic, data);
+            _revokeReplacedClaim(issuer, storedClaimStructHash, newClaimStructHash, caller);
         }
 
         s.claims[claimId] =
@@ -790,22 +795,18 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
         }
     }
 
-    /// @dev Revokes, on the issuer's set, the claim that `newData` replaces on `account`.
+    /// @dev Revokes `replacedClaimStructHash` on the issuer's set when a different claim replaces it.
     function _revokeReplacedClaim(
-        address account,
         address issuer,
-        uint256 topic,
-        Structs.ClaimData memory replacedData,
-        Structs.ClaimData memory newData,
+        bytes32 replacedClaimStructHash,
+        bytes32 newClaimStructHash,
         address caller
     ) private {
-        bytes32 replacedClaimStructHash = _getClaimStructHash(account, topic, replacedData);
-        bytes32 newClaimStructHash = _getClaimStructHash(account, topic, newData);
-
-        // The same claim added again: nothing is replaced.
+        // No claim before, or the same claim again: nothing is replaced.
+        if (replacedClaimStructHash == bytes32(0)) return;
         if (replacedClaimStructHash == newClaimStructHash) return;
 
-        // Already revoked, for instance by the issuer: nothing to do.
+        // Already revoked, for instance by the issuer or by the other replacement path.
         AccountRegistry storage issuerRegistry = _store().registries[issuer];
         if (issuerRegistry.revokedClaims[replacedClaimStructHash]) return;
 
@@ -988,6 +989,15 @@ contract ERC734Validator is ERC7579Validator, IERC735, IKeyRegistry, IERC165 {
             _getClaimStatus(account, _identity, _topic, _signature, _data) == IClaimIssuer.ClaimStatus.Valid,
             Errors.InvalidClaim()
         );
+
+        // The target's addClaim also revokes the claim it overwrites, but only if it routes
+        // addClaim to this module, which the holder controls. So revoke here too, on this
+        // issuer's own set, the claim it last pushed to the same subject and topic.
+        AccountRegistry storage issuerRegistry = _store().registries[account];
+        bytes32 lastClaimStructHash = issuerRegistry.lastClaimAddedTo[address(_identity)][_topic];
+        bytes32 claimStructHash = _getClaimStructHash(address(_identity), _topic, _data);
+        _revokeReplacedClaim(account, lastClaimStructHash, claimStructHash, caller);
+        issuerRegistry.lastClaimAddedTo[address(_identity)][_topic] = claimStructHash;
 
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,

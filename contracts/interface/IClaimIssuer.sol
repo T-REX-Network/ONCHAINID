@@ -74,8 +74,8 @@ interface IClaimIssuer is IIdentity {
      * @dev Add a claim to a target identity contract. Validates that the signature is
      *      from a CLAIM_SIGNER on this issuer, that the claim is not spent, and that
      *      the time bounds in `_data` are honored before forwarding to the target.
-     *      A different claim the target already holds from this issuer under the same
-     *      topic is replaced and revoked, so it cannot be added back.
+     *      The claim this issuer last pushed to the target under the same topic is revoked,
+     *      whatever handler the target runs, so it cannot be added back.
      */
     function addClaimTo(
         uint256 _topic,

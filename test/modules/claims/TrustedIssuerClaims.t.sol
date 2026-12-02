@@ -3,6 +3,8 @@ pragma solidity ^0.8.27;
 
 import { ClaimSignerHelper } from "../../helpers/ClaimSignerHelper.sol";
 import { OnchainIDSetup } from "../../helpers/OnchainIDSetup.sol";
+import { MockNoOpAddClaimHandler } from "../../mocks/MockNoOpAddClaimHandler.sol";
+import { MODULE_TYPE_FALLBACK } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import { IClaimIssuer } from "contracts/interface/IClaimIssuer.sol";
 import { IERC735 } from "contracts/interface/IERC735.sol";
 import { IIdentity } from "contracts/interface/IIdentity.sol";
@@ -422,7 +424,7 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
         (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
             _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
         vm.expectEmit(address(onchainidSetup.signatureValidator));
-        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), address(claimIssuer));
+        emit ERC734Validator.ClaimRevoked(firstClaimStructHash, address(claimIssuer), claimIssuerOwner);
         _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
 
         IClaimIssuer issuer = IClaimIssuer(address(claimIssuer));
@@ -492,6 +494,32 @@ contract TrustedIssuerClaimsTest is OnchainIDSetup {
             IClaimIssuer(address(claimIssuer))
                 .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, firstSig, firstData),
             "the claim the holder added is revoked"
+        );
+    }
+
+    /// @notice A holder that swaps its `addClaim` handler for one that stores nothing still loses
+    ///         the claim the issuer replaces: `addClaimTo` revokes it on the issuer's own set.
+    function test_addClaimTo_revokesTheReplacedClaimWhenTheHolderSwapsItsAddClaimHandler() public {
+        (uint256 scheme,, bytes memory firstSig, Structs.ClaimData memory firstData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v1");
+        _addClaimToAlice(FRESH_TOPIC, scheme, firstSig, firstData, "ipfs://v1");
+
+        address validator = address(onchainidSetup.signatureValidator);
+        bytes memory addClaimSelector = abi.encodePacked(IERC735.addClaim.selector);
+        MockNoOpAddClaimHandler noOpHandler = new MockNoOpAddClaimHandler();
+        vm.startPrank(alice);
+        aliceIdentity.uninstallModule(MODULE_TYPE_FALLBACK, validator, addClaimSelector);
+        aliceIdentity.installModule(MODULE_TYPE_FALLBACK, address(noOpHandler), addClaimSelector);
+        vm.stopPrank();
+
+        (,, bytes memory secondSig, Structs.ClaimData memory secondData) =
+            _buildCommittedClaim(FRESH_TOPIC, 1, "ipfs://v2");
+        _addClaimToAlice(FRESH_TOPIC, scheme, secondSig, secondData, "ipfs://v2");
+
+        assertFalse(
+            IClaimIssuer(address(claimIssuer))
+                .isClaimValid(IIdentity(address(aliceIdentity)), FRESH_TOPIC, firstSig, firstData),
+            "the claim the issuer replaced is revoked"
         );
     }
 
