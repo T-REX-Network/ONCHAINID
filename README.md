@@ -109,6 +109,15 @@ An identity answers ERC-1271 `isValidSignature` with plain ERC-1271: the signatu
 - **An identity that co-owns a multisig is not covered by "no assets".** When an identity is an owner of a Safe or another multisig account, its signature is a vote. A key shared with another owner, such as the key's own wallet or a second identity, makes one signature count for both, so one person can reach the threshold alone. Keep each signing key on one owner only, and check the owner set before deploying the account and before adding a key.
 - **Why not ERC-7739.** ERC-7739 would bind each signature to the identity, but it does not compose: a key that is itself a smart wallet using ERC-7739 could not produce a readable signature for the identity. Plain ERC-1271 works with every app.
 
+## Replacing and revoking claims
+
+A signed claim stays valid until it expires or its issuer revokes it. A holder keeps one claim per issuer and topic.
+
+- **A replaced claim is revoked.** When a new claim from the same issuer and topic is added, through the issuer's `addClaimTo` or by the holder, the claim it replaces is revoked on the issuer's set, so it cannot be put back. Removing a claim revokes it the same way.
+- **`addClaimTo` does not depend on the holder.** It also revokes, on the issuer's own set, the claim that issuer last pushed to the same subject and topic, so a holder that swaps its `addClaim` handler for one that stores nothing still loses the old claim. A claim the holder added itself through such a handler is not seen by the issuer; revoke it explicitly.
+- **Adding a claim can revoke the current one.** Anyone who can add a claim on the holder, including a CLAIM_ADDER key that cannot remove claims, can revoke the holder's current claim by writing an older, still-valid one from the same issuer over it. The issuer then has to sign a new one.
+- **Do not revoke the old claim after adding the new one.** It is already revoked, so `revokeClaim` reverts with `ClaimAlreadyRevoked`, which fails a batch that does both. Revoke first, or let the replacement revoke it.
+
 ## Recovery module integration notes
 
 `RecoveryModule` adds social recovery to an identity. It is a thin wrapper around OpenZeppelin's `ERC7579SocialRecoveryExecutor`, pulled in from the `openzeppelin-accounts` repository via soldeer, pinned to the commit that closes OpenZeppelin's September 2026 audit of that module. All recovery logic lives upstream; the wrapper only turns the upstream `abstract` contract into a deployable one.

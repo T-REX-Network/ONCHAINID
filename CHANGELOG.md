@@ -5,23 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Changed
-
-- `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
-### Breaking changes
-
-- OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
-- `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. The read side follows: `isDigestRevoked(bytes32)` is replaced by `isClaimRevoked(subject, topic, data)`, so checking the digest can no longer read `false` for a revoked claim. Module bundles route the new selectors instead of the old ones.
-- `ClaimRevoked` now carries the claim's `subject` (indexed) and `topic`, so an indexer can tell which identity a revocation is about without recomputing struct hashes: `ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller)`.
-
 ## [3.1.0]
 
 Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted claim issuers, factory identity records and paged registry views. The key registry now reports the interface an implementation needs (see `IKeyRegistry` below), and a 3.0.0 deployment has no such check, so do not upgrade a 3.0.0 deployment to this release: deploy the full stack again.
 
 ### Breaking changes
 
+- OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
+- `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. The read side follows: `isDigestRevoked(bytes32)` is replaced by `isClaimRevoked(subject, topic, data)`, so checking the digest can no longer read `false` for a revoked claim. Module bundles route the new selectors instead of the old ones.
+- `ClaimRevoked` now carries the claim's `subject` (indexed) and `topic`, so an indexer can tell which identity a revocation is about without recomputing struct hashes: `ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller)`.
 - The account refuses to dispatch a call to any ERC-7579 module, installed or not, unless the account calls itself. A module reads a call from the account as the account configuring itself, so a key below MANAGEMENT must not be able to make one. MANAGEMENT reaches module settings through a self-call: `execute` on the account, with an inner `execute` that targets the module.
 - An identity that uses another account's module, for example as a guardian on its RecoveryModule, keeps working: guardians approve with signatures checked through the identity's ERC-1271, and anyone may send the module call. Only sending that call from the identity itself now needs MANAGEMENT (a self-call) instead of ACTION.
 - Every user operation not signed by a MANAGEMENT key needs an ACTION key, and an empty batch is rejected.
@@ -45,6 +37,8 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 
 ### Changed
 
+- Adding a claim that replaces a different claim from the same issuer and topic revokes the replaced claim on the issuer's set, as removing it already did, so the holder cannot put it back. An issuer that revokes the old claim after adding its replacement now gets `ClaimAlreadyRevoked`; revoke first, or skip the explicit revocation.
+- `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
 - Batches are decoded in memory and each call is authorized right before it runs, so a malformed batch pointer cannot hide a call's target, and a module deployed earlier in a batch is seen as one by a later call. Only the SINGLE and BATCH call types run.
 - `openzeppelin-accounts` is pinned to the commit that closes OpenZeppelin's audit of `ERC7579SocialRecoveryExecutor`.
 - README: bundlers that enforce ERC-7562 need the identity to be staked with the EntryPoint, the first stake is sent directly or through a bundler that does not enforce ERC-7562, and passkey keys need the P-256 precompile at `0x100` (RIP-7212 on rollups, EIP-7951 on L1). See "Sending user operations (ERC-4337)".
