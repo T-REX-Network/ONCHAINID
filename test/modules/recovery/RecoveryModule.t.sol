@@ -881,6 +881,7 @@ contract RecoveryModuleTest is OnchainIDSetup {
         vm.expectRevert(abi.encodeWithSelector(Errors.UnsupportedExecutionMode.selector, delegateCallMode));
         recovery.startRecovery(address(aliceIdentity), salt, delegateCallMode, recoveryData, approvals);
     }
+
     /// @notice Uninstalling clears every guardian or reverts. With 24 guardians, the lowest gas
     ///         limit at which the uninstall succeeds still leaves no guardian behind.
     function test_uninstallModule_atTheLowestGasThatSucceeds_leavesNoGuardian() public {
