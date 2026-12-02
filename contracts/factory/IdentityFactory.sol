@@ -158,6 +158,11 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         ///      the management guarantee in {createIdentityFor} hold, because a caller cannot
         ///      install a contract of its own and act through it.
         mapping(uint256 identityType => Structs.ModuleInstall[] modules) typeModules;
+        /// @dev Gateways ever trusted for any origin chain, read by {isGateway}. Never cleared:
+        ///      a former gateway staying management-grade only restricts ACTION keys further.
+        mapping(address gateway => bool known) knownGateways;
+        /// @dev Gateways identities on this chain send through, set by {setOutboundGateway}.
+        mapping(address gateway => bool isOutbound) outboundGateways;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.IdentityFactory")) - 1)) & ~bytes32(uint256(0xff))
@@ -442,7 +447,26 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     {
         require(gateway != address(0), Errors.ZeroAddress());
         _storage().trustedGateways[gateway][_originKey(chainType, chainReference)] = trusted;
+        if (trusted) {
+            _storage().knownGateways[gateway] = true;
+        }
         emit TrustedGatewaySet(gateway, chainType, chainReference, trusted, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function setOutboundGateway(address gateway, bool isOutbound) external restricted {
+        require(gateway != address(0), Errors.ZeroAddress());
+        _storage().outboundGateways[gateway] = isOutbound;
+        emit OutboundGatewaySet(gateway, isOutbound, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function isGateway(address gateway) external view returns (bool) {
+        // A gateway identities on this chain send through.
+        if (_storage().outboundGateways[gateway]) return true;
+
+        // A gateway this chain ever received through.
+        return _storage().knownGateways[gateway];
     }
 
     /// @inheritdoc IIdentityFactory
@@ -549,6 +573,10 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
         require(block.timestamp <= expiry, Errors.PendingCrossChainLinkExpired(expiry));
         require(_storage().identityTypes[identity] != 0, Errors.NotFactoryIdentity(identity));
+
+        // Fails at delivery what the confirm step would refuse anyway, so no proposal is staged
+        // and announced for a link that can never settle.
+        _requireWalletIsNotAnotherIdentity(walletEnvelope, identity);
 
         // The canonical key collapses padded variants of the envelope, so a linked
         // or revoked wallet cannot be re-proposed under a different encoding.
@@ -784,15 +812,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // This parses too, so a raw byte string can never become an enumerable record.
         account = _canonicalEnvelope(account);
 
-        // The wallet being linked must not itself be an identity deployed by this factory
-        // (nonzero type record). Such an address already resolves to itself (see
-        // {getIdentity}), so linking it as a wallet of another identity would give one
-        // address two resolutions. Every link path funnels through here (deploy
-        // auto-link, linkAccount, cross-chain confirm), so that state is unreachable.
-        (bool isEvm, uint256 chainId, address addr) = InteroperableAddress.tryParseEvmV1(account);
-        if (isEvm && chainId == block.chainid) {
-            require(_storage().identityTypes[addr] == 0, Errors.CannotLinkFactoryIdentity(addr));
-        }
+        // Every link path funnels through here (deploy auto-link, linkAccount, cross-chain
+        // confirm), so this rule holds for all of them.
+        _requireWalletIsNotAnotherIdentity(account, identity);
 
         // A single-binding identity takes exactly one account: the first, which is
         // the factory's auto-link at deploy. Anything after that would break the
@@ -824,6 +846,23 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         }
 
         emit AccountLinked(account, identity, caller);
+    }
+
+    /// @dev Refuses linking a factory identity as a wallet of another identity.
+    function _requireWalletIsNotAnotherIdentity(bytes memory account, address identity) private view {
+        (bool isEvm, uint256 chainId, address walletAddress) = InteroperableAddress.tryParseEvmV1(account);
+
+        // CREATE3 gives an identity the same address on every chain, so the chain id is ignored.
+        bool walletIsAFactoryIdentity = isEvm && _storage().identityTypes[walletAddress] != 0;
+
+        // An identity may link its own address on another chain to itself.
+        bool walletIsThisIdentityOnAnotherChain = walletAddress == identity && chainId != block.chainid;
+
+        // An identity already resolves to itself, so a second link would make it ambiguous.
+        require(
+            !walletIsAFactoryIdentity || walletIsThisIdentityOnAnotherChain,
+            Errors.CannotLinkFactoryIdentity(walletAddress)
+        );
     }
 
     /// @dev Revoke rule. Flips status to Revoked and drops the wallet from the active

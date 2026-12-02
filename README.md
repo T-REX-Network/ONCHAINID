@@ -70,6 +70,7 @@ Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enfor
 
 - The shared `ERC734Validator` keeps every account's keys in one nested mapping. The slots it reads during validation are derived from the key hash, so ERC-7562 does not count them as belonging to the account.
 - Each identity is a `BeaconProxy`, which reads its implementation from the shared beacon's storage on every call, `validateUserOp` included.
+- For a user operation signed below MANAGEMENT, `ERC734Validator` asks the factory whether each call target is a gateway (see Cross-chain links), which reads factory storage that is not the account's. An admin change to the gateway lists can also invalidate pending user operations at once.
 
 Neither can be removed without giving up the shared registry and the shared upgrade path, so the supported setups are:
 
@@ -94,11 +95,15 @@ The factory offers two entry points:
 
 Each identity type must be registered by an admin before it can be used, and access is controlled with OpenZeppelin's `AccessManager`.
 
+**Cross-chain links.** A wallet on another chain links to an identity by sending a proposal through an ERC-7786 gateway the factory trusts; the named identity then accepts it. An ACTION key cannot link its identity's address to a different identity: the factory refuses such a link when it knows the identity, and an identity created on another chain only, which has no record here, is stopped on its own chain, where a call from the identity to a gateway needs MANAGEMENT because the message proposes links in its name. A MANAGEMENT key can still send such a proposal, and nothing undoes the link if that identity is later deployed here. A gateway counts when its factory trusts it for receiving (`setTrustedGateway`) or lists it for sending (`setOutboundGateway`). So list every gateway identities send through with `setOutboundGateway` on every chain where identities live, including a send-only chain, and remove one only once no factory on another chain trusts it any more. List a forwarder or router that sends in the identity's name too, and never trust a gateway that authenticates the sender by ERC-1271 signature.
+
 ### Upgrading identities
 
 All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is not upgradeable: an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
 
 **Deployments made before this check must not be upgraded to the current implementation.** Their registry has older `addKey` / `removeKey` signatures, so every key write would revert, and their factory does not have the check that would refuse the upgrade. Use a new deployment of the full stack instead.
+
+The same holds for a factory without `isGateway`. The factory is not upgradeable, and the implementation asks it whether a target is a gateway on every executor call below MANAGEMENT, so those calls would revert. Deploy the full stack again rather than upgrading such a beacon.
 
 ## ERC-1271 signatures
 
