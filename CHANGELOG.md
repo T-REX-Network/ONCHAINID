@@ -26,8 +26,9 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - `getClaimIdsByTopicPaginated(topic, start, end)` is replaced by `getClaimIdsByTopic(account, topic, start, end)` on `ERC734Validator`. It takes the account explicitly; `getClaimIdsByTopic(topic)` still reads the caller's claims, unpaged.
 - A call from an identity to a cross-chain gateway needs MANAGEMENT instead of ACTION, through an executor, the KeyApprovalModule or a user operation: a message the identity sends proposes wallet links in its name. A gateway counts when the factory lists it with `setOutboundGateway` or ever trusted it with `setTrustedGateway`. List every gateway identities send through on every chain where identities live. A factory without `isGateway` must not have its beacon upgraded to this implementation: deploy the full stack again.
 - `createIdentity` requires the caller to be the identity's only MANAGEMENT key (single-binding types excepted), the check `createIdentityFor` already ran. Keys with other purposes may still be passed for other signers.
-- Updated project event ABIs for subgraph indexing and audit attribution: key, claim, claim issuer, and module data events now carry caller attribution directly; `KeyAdded` also carries `signerData` and `clientData` directly.
-- Extended `Approved(address account, uint256 executionId, bool approved)` with trailing `address approver`, `PendingCrossChainLinkProposed(bytes account, address identity, uint256 expiry)` with trailing `address gateway` and `bytes32 receiveId`, and `BeaconUpgraded(address implementation)` with trailing `string version`.
+- Event signatures changed for indexing and audit attribution, so indexers need the new topics. A trailing `address caller` is added to `KeyAdded` (which also carries `signerData` and `clientData`), `KeyRemoved`, `ClaimAdded`, `ClaimChanged`, `ClaimRemoved`, `ClaimAddedTo`, `AccountLinked`, `AccountRevoked`, `IdentityTypePolicySet`, `IdentityTypePolicyRemoved`, `IdentityTypeModulesSet`, `TrustedGatewaySet`, `TrustedVerifierSet`, `BeaconInitialized`, `BeaconUpgraded`, `SchemaForTopicSet`, `AttesterSet`, `TopicAdded`, `TopicUpdated` and `TopicRemoved`. `DefaultSet` and `ClaimAddThresholdSet` gain `address indexed setter`, `Executed` and `ExecutionFailed` gain `address executor`, `Approved` gains `address approver`, `PendingCrossChainLinkProposed` gains `address gateway` and `bytes32 receiveId`, and `BeaconUpgraded` also gains `string version`.
+- `addKey` and `removeKey` on the key registry (`ERC734Validator`) take a trailing `address caller`, which the identity passes for the events above. The identity's own `addKey`, `addKeyWithData` and `removeKey` are unchanged.
+- `OwnModuleTargetBlocked` is replaced by `ModuleTargetBlocked`, and `setIdentityTypePolicy` refuses type 0 (`ZeroIdentityType`), which the factory's type record reads as "not deployed by this factory".
 
 ### Added
 
@@ -49,7 +50,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - Adding a claim that replaces a different claim from the same issuer and topic revokes the replaced claim on the issuer's set, as removing it already did, so the holder cannot put it back. An issuer that revokes the old claim after adding its replacement now gets `ClaimAlreadyRevoked`; revoke first, or skip the explicit revocation.
 - `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
 - Batches are decoded in memory and each call is authorized right before it runs, so a malformed batch pointer cannot hide a call's target, and a module deployed earlier in a batch is seen as one by a later call. Only the SINGLE and BATCH call types run.
-- `openzeppelin-accounts` is pinned to the commit that closes OpenZeppelin's audit of `ERC7579SocialRecoveryExecutor`.
+- `openzeppelin-accounts` is pinned to the commit that closes OpenZeppelin's audit of `ERC7579SocialRecoveryExecutor`. Recovery signatures now also commit to the module address, so a guardian bundle is bound to one identity and one module deployment.
 - README: bundlers that enforce ERC-7562 need the identity to be staked with the EntryPoint, the first stake is sent directly or through a bundler that does not enforce ERC-7562, and passkey keys need the P-256 precompile at `0x100` (RIP-7212 on rollups, EIP-7951 on L1). See "Sending user operations (ERC-4337)".
 - README: ERC-1271 on identities stays plain ERC-1271 (the key signs the app's hash as is, and needs ACTION). A key shared with another account signs for both, so identities are not meant to hold assets. See "ERC-1271 signatures".
 
@@ -65,6 +66,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 
 ### Removed
 
+- Errors that nothing reverts with any more, among them `PurposeNotAuthorizedForCall`, `ValidatorModuleNotInstalled`, `KeyNotRegistered` and `KeyAlreadyHasPurpose`, and the vendored `SafeCalldataBatch` library.
 - The deployment scripts (`DeployOnchainID.s.sol` and the others) and the `.env` template. Deployments are maintained outside this repository.
 
 ## [3.0.0]
