@@ -11,6 +11,8 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 
 ### Breaking changes
 
+- `addClaimByTrustedIssuer` is removed from `ERC734Validator`. A trusted issuer adds its claim with `addClaimTo` on its own identity (see "Added").
+- A factory identity cannot be linked as a wallet of another identity (`CannotLinkFactoryIdentity`), on any link path.
 - OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
 - `revokeClaimByDigest(bytes32)` is replaced by `revokeClaim(subject, topic, data)` on `IClaimIssuer`. The struct hash revocations are keyed on is now computed on-chain, so a caller can no longer pass the digest from `getClaimHash` and get a successful transaction that revokes nothing. A caller still using the old selector reverts. The read side follows: `isDigestRevoked(bytes32)` is replaced by `isClaimRevoked(subject, topic, data)`, so checking the digest can no longer read `false` for a revoked claim. Module bundles route the new selectors instead of the old ones.
 - `ClaimRevoked` now carries the claim's `subject` (indexed) and `topic`, so an indexer can tell which identity a revocation is about without recomputing struct hashes: `ClaimRevoked(bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller)`.
@@ -27,7 +29,9 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 ### Added
 
 - Trusted claim issuers: a factory CLAIM_ISSUER identity that meets the reputation threshold adds and removes its own claims on any holder without a key grant, through `addClaimTo` and `removeClaimFrom`, both gated on a MANAGEMENT key of the issuer. A direct `addClaim` or `removeClaim` from the issuer identity still needs a claim key on the holder. Identities need the `removeClaimFrom` fallback installed.
-- The factory records each identity's type at creation (`identityTypeOf`), write-once.
+- The factory records each identity's type at creation, write-once: `identityTypeOf(identity)` reads it, `getIdentityWithType(account)` resolves an account to its identity and type in one call, and `IdentityTypeRecorded(address indexed identity, uint256 identityType)` announces it.
+- `IdentityDeployed(address indexed identity, bytes account, uint256 indexed identityType, address indexed deployer)` on the factory for every identity it deploys.
+- `ClaimRemovedFrom(address indexed identity, uint256 topic, address caller)` when an issuer removes its claim from a holder with `removeClaimFrom`.
 - Factory identities resolve to themselves on every resolution view (`getIdentity`, `getIdentityIncludingRevoked`, `getAccountStatus`).
 - `IKeyRegistry`: the functions an identity calls on its key registry. `ERC734Validator` answers its ERC-165 id, `Identity.requiredRegistryInterface()` reports the id an implementation was built with, and `IdentityFactory` refuses a beacon implementation whose registry does not support it (`RegistryInterfaceNotSupported`).
 - Registry views on `ERC734Validator` that take the account explicitly: `getKeys`, `getClaimTopics` and `getClaimIdsByTopic`, each with a paged overload.
