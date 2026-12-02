@@ -62,6 +62,8 @@ Modules follow the ERC-7579 standard and are installed per identity:
 - **`RecoveryModule`** — social recovery for an identity (see notes below).
 - **`EASClaimIssuer`** — a stateless claim issuer that reads [EAS](https://attest.org) attestations live (see notes below).
 
+**A module can refuse to be uninstalled.** If a module's `onUninstall` reverts, the uninstall reverts, and the DELEGATECALL OpenZeppelin documents as the way out is refused by the account. An executor can still be disarmed by removing its MODULE key, but a validator or a fallback handler stays installed, and a validator keeps validating user operations. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
+
 ## Sending user operations (ERC-4337)
 
 Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enforce the [ERC-7562](https://eips.ethereum.org/EIPS/eip-7562) validation rules (public-mempool bundlers do) reject the user operations of an **unstaked** identity. Identities are unstaked by default. Validating a user operation breaks two of ERC-7562's storage rules for unstaked accounts:
@@ -71,7 +73,7 @@ Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enfor
 
 Neither can be removed without giving up the shared registry and the shared upgrade path, so the supported setups are:
 
-- **Stake the identity with the EntryPoint.** The reference bundler (eth-infinitism) lets a staked account read the storage of other contracts during validation, so it accepts its user operations. ERC-7562 as written grants this only to a staked paymaster or factory, so check what your bundler does. To stake, the identity itself calls `EntryPoint.addStake(unstakeDelaySec)` with the stake as value. The amount and the delay must meet the bundler's `MIN_STAKE_VALUE` and `MIN_UNSTAKE_DELAY`. An unstaked identity cannot send this first call as a user operation through an ERC-7562 bundler, so a key holder sends it directly, through the identity's ERC-734 `execute(to, value, data)` (handled by the `KeyApprovalModule`), or through a bundler that does not enforce ERC-7562.
+- **Stake the identity with the EntryPoint.** The reference bundler (eth-infinitism) lets a staked account read the storage of other contracts during validation, so it accepts its user operations. ERC-7562 as written grants this only to a staked paymaster or factory, so check what your bundler does. To stake, the identity itself calls `EntryPoint.addStake(unstakeDelaySec)` with the stake as value. The amount and the delay must meet the bundler's `MIN_STAKE_VALUE` and `MIN_UNSTAKE_DELAY`. An unstaked identity cannot send this first call as a user operation through an ERC-7562 bundler, so a MANAGEMENT key sends it directly, through the identity's ERC-734 `execute(to, value, data)` (handled by the `KeyApprovalModule`), or through a bundler that does not enforce ERC-7562. A call to the EntryPoint is management-grade: an ACTION key's request is queued and does not run until a MANAGEMENT key approves it.
 - **Use a bundler that does not enforce ERC-7562**, such as a private or permissioned one.
 - **Skip the EntryPoint.** A key holder can call the identity directly, for example through the `KeyApprovalModule`.
 

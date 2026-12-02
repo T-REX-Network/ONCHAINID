@@ -87,6 +87,10 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
     ///      can even reach self-modifying calls like addKey. So only install validators you trust to
     ///      scope their keys; the enshrined {ERC734Validator} does. This is not an escalation:
     ///      installing the validator in the first place already needs MANAGEMENT.
+    /// @dev A module whose `onUninstall` reverts cannot be uninstalled, and the account refuses the
+    ///      DELEGATECALL that OpenZeppelin documents as the way out. An executor can still be
+    ///      disarmed by removing its MODULE key; a validator or a fallback handler stays installed.
+    ///      So only install modules you trust to let themselves be removed.
     function installModule(uint256 moduleTypeId, address module, bytes calldata initData)
         public
         virtual
@@ -273,18 +277,20 @@ abstract contract SmartAccount is KeyManager, AccountERC7579Upgradeable, EIP712 
 
     /// @notice Whether a call to `target` needs MANAGEMENT rather than ACTION. Management-grade
     ///         targets are the account itself, its factory (whose wallet-binding calls change the
-    ///         identity's own bindings), and the enshrined key registry (whose addKey/removeKey run
-    ///         under the account and rewrite its own key set). Read by executor modules (e.g.
+    ///         identity's own bindings), the enshrined key registry (whose addKey/removeKey run
+    ///         under the account and rewrite its own key set), and the EntryPoint (which keeps the
+    ///         account's gas deposit and stake). Read by executor modules (e.g.
     ///         {KeyApprovalModule}) so they match this dispatch guard.
     /// @dev Target-level only (MANAGEMENT vs ACTION); it does not resolve per-selector granularity,
     ///      so callers that host selector-specific purposes handle those separately.
-    /// @dev {ERC734Validator} keeps its own copy instead: calling the account during ERC-4337
-    ///      validation would break ERC-7562 bundler rules. It self-guards the registry there via
-    ///      `target == address(this)`.
+    /// @dev {ERC734Validator} keeps its own copy to avoid a call per user op; {IdentityFactory}
+    ///      refuses an implementation whose `entryPoint()` differs from the constant it uses. It
+    ///      self-guards the registry there via `target == address(this)`.
     function isManagementTarget(address target) public view returns (bool) {
         // OZ aliases target 0 to the account before dispatch; match that so the checks agree.
         if (target == address(0)) target = address(this);
-        return target == address(this) || target == identityFactory() || target == registryModule();
+        return target == address(this) || target == identityFactory() || target == registryModule()
+            || target == address(entryPoint());
     }
 
     /// @notice The factory that deployed this identity. Implemented by the concrete account
