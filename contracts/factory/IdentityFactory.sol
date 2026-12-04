@@ -22,18 +22,21 @@
 
 pragma solidity ^0.8.27;
 
-import { AccessManaged } from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {
+    AccessManagedUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import { NoncesUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
+import { EIP712Upgradeable } from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
 import { IAccessManager } from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
 import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
-import { Nonces } from "@openzeppelin/contracts/utils/Nonces.sol";
-import { EIP712 } from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import { SignatureChecker } from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
 import { ERC165Checker } from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import { EnumerableSet } from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
 import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 
 import { InteroperableAddress } from "@openzeppelin/contracts/utils/draft-InteroperableAddress.sol";
 
@@ -73,7 +76,18 @@ import { IIdentityFactory } from "./IIdentityFactory.sol";
 ///
 ///         Wallets and signers share the same bytes shape. Bindings are sticky and
 ///         revocation is terminal.
-contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC7786Recipient {
+///
+///         Deployed behind an ERC-1967 proxy and upgraded through UUPS, gated by the
+///         AccessManager. Identity and beacon addresses derive from the proxy address, so an
+///         upgrade never moves them.
+contract IdentityFactory is
+    IIdentityFactory,
+    AccessManagedUpgradeable,
+    EIP712Upgradeable,
+    NoncesUpgradeable,
+    ERC7786Recipient,
+    UUPSUpgradeable
+{
 
     using EnumerableSet for EnumerableSet.Bytes32Set;
 
@@ -83,18 +97,6 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
     /// @dev CREATE3 salt for the beacon's predetermined slot.
     bytes32 private constant _BEACON_SALT = keccak256("onchainid.beacon.v1");
-
-    /// @notice OZ UpgradeableBeacon that every BeaconProxy delegates to. Owned by the factory
-    ///         itself, so upgrades run through {upgradeBeacon}, which is gated by the factory's
-    ///         current authority. Ownership is a stable anchor (the factory address never
-    ///         changes) while the real permission follows `authority()`, so an authority
-    ///         rotation can never leave a stale account able to upgrade every identity.
-    /// @dev The address is a CREATE3 slot committed at construction: it depends only on this
-    ///      factory's address and a fixed salt, so it can be an immutable even though the
-    ///      beacon itself can only exist after the factory (the beacon needs the Identity
-    ///      implementation, which needs the enshrined validator, which needs this factory).
-    ///      {initializeBeacon} deploys it there; identity deployment reverts until then.
-    address public immutable beacon;
 
     /// @dev One slot per wallet, keyed by keccak256(signer bytes). identity stays set
     ///      after revoke (sticky binding). record is written once for getAccounts()
@@ -176,19 +178,47 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         }
     }
 
-    /// @param initialAuthority AccessManager that backs every `restricted` function here.
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param initialAuthority AccessManager that backs every `restricted` function here,
+    ///        upgrades of this factory included.
     /// @dev The EIP-712 domain version "1" is baked into every wallet link signature made
     ///      against this factory. It is not a release marker and does not follow the identity
-    ///      implementation version.
-    constructor(address initialAuthority) AccessManaged(initialAuthority) EIP712("IdentityFactory", "1") {
+    ///      implementation version, nor this factory's implementation: an upgrade keeps it.
+    function initialize(address initialAuthority) external initializer {
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         require(initialAuthority != address(0), Errors.ZeroAddress());
-        beacon = Create3.computeAddress(_BEACON_SALT);
+        __AccessManaged_init(initialAuthority);
+        __EIP712_init("IdentityFactory", "1");
     }
+
+    /// @notice OZ UpgradeableBeacon that every BeaconProxy delegates to. Owned by the factory
+    ///         itself, so upgrades run through {upgradeBeacon}, which is gated by the factory's
+    ///         current authority. Ownership is a stable anchor (the factory address never
+    ///         changes) while the real permission follows `authority()`, so an authority
+    ///         rotation can never leave a stale account able to upgrade every identity.
+    /// @dev The address is a CREATE3 slot that depends only on this factory's (proxy) address
+    ///      and a fixed salt, so it is known before the beacon exists. The beacon can only exist
+    ///      after the factory (it needs the Identity implementation, which needs the enshrined
+    ///      validator, which needs this factory). {initializeBeacon} deploys it there; identity
+    ///      deployment reverts until then.
+    function beacon() public view returns (address) {
+        return Create3.computeAddress(_BEACON_SALT);
+    }
+
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
+    function _authorizeUpgrade(address) internal override restricted { }
 
     /// @inheritdoc IIdentityFactory
     function initializeBeacon(address implementation) external restricted {
         require(implementation != address(0), Errors.ZeroAddress());
-        require(beacon.code.length == 0, Errors.BeaconAlreadyInitialized());
+        address committedBeacon = beacon();
+        require(committedBeacon.code.length == 0, Errors.BeaconAlreadyInitialized());
         _checkImplementation(implementation, address(0));
         // Own the beacon from the factory. Upgrades then go through {upgradeBeacon}, which the
         // factory's live authority gates, so ownership never has to be re-transferred on an
@@ -199,16 +229,17 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             abi.encodePacked(type(UpgradeableBeacon).creationCode, abi.encode(implementation, address(this)))
         );
         // On chains with a non-canonical CREATE2 derivation (zkSync Era et al.) the beacon lands
-        // somewhere other than the address committed in the constructor. Fail loudly instead of
-        // leaving the factory permanently pointed at empty code.
-        require(deployed == beacon, Errors.BeaconAddressMismatch(beacon, deployed));
+        // somewhere other than the committed address. Fail loudly instead of leaving the factory
+        // permanently pointed at empty code.
+        require(deployed == committedBeacon, Errors.BeaconAddressMismatch(committedBeacon, deployed));
         emit BeaconInitialized(implementation, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
     function upgradeBeacon(address newImplementation, string calldata expectedVersion) external restricted {
         require(newImplementation != address(0), Errors.ZeroAddress());
-        _checkImplementation(newImplementation, UpgradeableBeacon(beacon).implementation());
+        UpgradeableBeacon identityBeacon = UpgradeableBeacon(beacon());
+        _checkImplementation(newImplementation, identityBeacon.implementation());
 
         // The version string is compiled into the implementation. Without this check, a build
         // that forgot the version bump would leave every identity reporting a stale release.
@@ -217,7 +248,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             keccak256(bytes(actualVersion)) == keccak256(bytes(expectedVersion)),
             Errors.ImplementationVersionMismatch(expectedVersion, actualVersion)
         );
-        UpgradeableBeacon(beacon).upgradeTo(newImplementation);
+        identityBeacon.upgradeTo(newImplementation);
         emit BeaconUpgraded(newImplementation, actualVersion, msg.sender);
     }
 
@@ -937,9 +968,10 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         Structs.KeyParam[] memory _keys,
         Structs.ModuleInstall[] memory _modules
     ) private returns (address) {
-        require(beacon.code.length != 0, Errors.BeaconNotInitialized());
+        address identityBeacon = beacon();
+        require(identityBeacon.code.length != 0, Errors.BeaconNotInitialized());
         bytes memory initData = abi.encodeCall(Identity.initialize, (_identityType, _keys, _modules));
-        bytes memory bytecode = abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, initData));
+        bytes memory bytecode = abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(identityBeacon, initData));
 
         return Create3.deploy(0, deploySalt, bytecode);
     }

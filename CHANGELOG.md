@@ -11,6 +11,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 
 ### Breaking changes
 
+- `IdentityFactory`, `ERC734Validator` and `ReputationRegistry` take no constructor arguments. Deploy each implementation, then an `ERC1967Proxy` whose constructor calls `initialize`: `IdentityFactory.initialize(authority)`, `ReputationRegistry.initialize(authority, factory)`, `ERC734Validator.initialize(authority, factory, reputationRegistry)`. `initialize` only runs while the proxy is being deployed, so a proxy deployed without init data cannot be initialized later. The validator now takes an AccessManager too, for its upgrades. Every address handed to an identity or another contract is the proxy's, never the implementation's.
 - `addClaimByTrustedIssuer` is removed from `ERC734Validator`. A trusted issuer adds its claim with `addClaimTo` on its own identity (see "Added").
 - A factory identity cannot be linked as a wallet of another identity (`CannotLinkFactoryIdentity`), on any link path.
 - OpenZeppelin Contracts is bumped from 5.7.0-rc.0 to 5.7.0, whose `uninstallModule` calls the module's `onUninstall` without catching a revert. A module whose `onUninstall` reverts can no longer be uninstalled, and the account refuses the DELEGATECALL way out. An executor can still be disarmed by removing its MODULE key; a validator or a fallback handler stays installed. Only install modules you trust to let themselves be removed. The modules in this repository never revert in `onUninstall`.
@@ -47,6 +48,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 
 ### Changed
 
+- `IdentityFactory`, `ERC734Validator` and `ReputationRegistry` are upgradeable. Each is deployed behind an ERC-1967 proxy, initialized in the same transaction, and upgraded through UUPS (`upgradeToAndCall`), gated by the AccessManager. Their state stays in its ERC-7201 namespaces; the immutables they held (the factory's beacon, the validator's factory and reputation registry, the registry's factory) are now read from that storage or, for the beacon, computed from the proxy address. Identity addresses, the beacon address and the factory's EIP-712 domain all derive from the proxy address, so an upgrade changes none of them. The validator refuses an upgrade to an implementation that does not support `IKeyRegistry`, the interface live identities call.
 - Adding a claim that replaces a different claim from the same issuer and topic revokes the replaced claim on the issuer's set, as removing it already did, so the holder cannot put it back. An issuer that revokes the old claim after adding its replacement now gets `ClaimAlreadyRevoked`; revoke first, or skip the explicit revocation.
 - `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
 - Batches are decoded in memory and each call is authorized right before it runs, so a malformed batch pointer cannot hide a call's target, and a module deployed earlier in a batch is seen as one by a later call. Only the SINGLE and BATCH call types run.

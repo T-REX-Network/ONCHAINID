@@ -109,6 +109,11 @@ library Errors {
     ///         example on an EOA that delegates to the implementation through EIP-7702.
     error IdentityInitializedOutsideDeploy();
 
+    /// @notice Reverts when the factory, the key registry or the reputation registry is
+    ///         initialized outside the constructor of its proxy. A proxy deployed without init
+    ///         data would otherwise go to whoever calls `initialize` first.
+    error ProxyInitializedOutsideDeploy();
+
     /// @notice Reverts when a wallet is already linked to a different identity than the one
     ///         currently trying to claim it. Sticky binding: a wallet can be re-linked only to
     ///         its original identity, never to another.
@@ -250,8 +255,8 @@ library Errors {
     ///         deployed the beacon at its predetermined slot.
     error BeaconNotInitialized();
 
-    /// @notice CREATE3 deployed the beacon somewhere other than the predetermined address the
-    ///         factory committed to at construction. Only possible on chains whose CREATE2
+    /// @notice CREATE3 deployed the beacon somewhere other than the address the factory computes
+    ///         from its own address and the beacon salt. Only possible on chains whose CREATE2
     ///         derivation deviates from the canonical EVM formula (e.g. zkSync Era).
     error BeaconAddressMismatch(address expected, address actual);
 

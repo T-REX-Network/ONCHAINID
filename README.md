@@ -71,8 +71,9 @@ Identities can be driven through an ERC-4337 EntryPoint, but bundlers that enfor
 - The shared `ERC734Validator` keeps every account's keys in one nested mapping. The slots it reads during validation are derived from the key hash, so ERC-7562 does not count them as belonging to the account.
 - Each identity is a `BeaconProxy`, which reads its implementation from the shared beacon's storage on every call, `validateUserOp` included.
 - For a user operation signed below MANAGEMENT, `ERC734Validator` asks the factory whether each call target is a gateway (see Cross-chain links), which reads factory storage that is not the account's. An admin change to the gateway lists can also invalidate pending user operations at once.
+- `ERC734Validator` and `IdentityFactory` are ERC-1967 proxies, so every call to them during validation also reads the proxy's implementation slot, and `ERC734Validator` reads the factory's address from its own storage. Neither is the account's storage.
 
-Neither can be removed without giving up the shared registry and the shared upgrade path, so the supported setups are:
+None of these can be removed without giving up the shared registry and the shared upgrade path, so the supported setups are:
 
 - **Stake the identity with the EntryPoint.** The reference bundler (eth-infinitism) lets a staked account read the storage of other contracts during validation, so it accepts its user operations. ERC-7562 as written grants this only to a staked paymaster or factory, so check what your bundler does. To stake, the identity itself calls `EntryPoint.addStake(unstakeDelaySec)` with the stake as value. The amount and the delay must meet the bundler's `MIN_STAKE_VALUE` and `MIN_UNSTAKE_DELAY`. An unstaked identity cannot send this first call as a user operation through an ERC-7562 bundler, so a MANAGEMENT key sends it directly, through the identity's ERC-734 `execute(to, value, data)` (handled by the `KeyApprovalModule`), or through a bundler that does not enforce ERC-7562. A call to the EntryPoint is management-grade: an ACTION key's request is queued and does not run until a MANAGEMENT key approves it.
 - **Use a bundler that does not enforce ERC-7562**, such as a private or permissioned one.
@@ -86,7 +87,7 @@ Neither can be removed without giving up the shared registry and the shared upgr
 
 This relies on the standard EVM `CREATE2` derivation `keccak256(0xff, sender, salt, keccak256(initCode))`. Chains that deviate from this derivation produce different addresses. The most common case is **zkSync Era** (and other non-EVM-equivalent zkEVMs), which uses a different prefix byte and hashes bytecode and constructor inputs differently. Since `CREATE3` is built on `CREATE2`, this difference cascades: identities on zkSync will not match addresses on standard EVM chains, no matter which `CREATE3` implementation is used.
 
-**Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address committed in the factory's constructor, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
+**Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address the factory computes from its own address, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
 
 The factory offers two entry points:
 
@@ -99,11 +100,17 @@ Each identity type must be registered by an admin before it can be used, and acc
 
 ### Upgrading identities
 
-All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is not upgradeable: an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
+All identities share one implementation through the factory's beacon, and `upgradeBeacon` swaps it for every identity at once. The key registry (`ERC734Validator`) is a separate proxy, upgraded on its own (see below): an implementation must keep the registry the identities already hold their keys in, and that registry must have every function the implementation calls on it. The factory checks this before an upgrade. The implementation reports the `IKeyRegistry` interface id it was built with (`requiredRegistryInterface`), and the registry must answer it through ERC-165.
 
 **Deployments made before this check must not be upgraded to the current implementation.** Their registry has older `addKey` / `removeKey` signatures, so every key write would revert, and their factory does not have the check that would refuse the upgrade. Use a new deployment of the full stack instead.
 
-The same holds for a factory without `isGateway`. The factory is not upgradeable, and the implementation asks it whether a target is a gateway on every executor call below MANAGEMENT, so those calls would revert. Deploy the full stack again rather than upgrading such a beacon.
+The same holds for a factory without `isGateway`. The implementation asks the factory whether a target is a gateway on every executor call below MANAGEMENT, so on such a factory those calls would revert. Upgrading the factory proxy does not help a deployment made before it was upgradeable, which has no proxy to upgrade. Deploy the full stack again rather than upgrading such a beacon.
+
+### Upgrading the factory, the key registry and the reputation registry
+
+`IdentityFactory`, `ERC734Validator` and `ReputationRegistry` are each deployed behind an ERC-1967 proxy and upgraded through UUPS (`upgradeToAndCall`), gated by the AccessManager. Their state lives in ERC-7201 namespaces, so an upgrade keeps it. Identity and beacon addresses derive from the factory's proxy address, and the factory's EIP-712 domain names the proxy, so an upgrade moves no identity and invalidates no wallet link signature. Each proxy runs `initialize` from its constructor: `initialize` refuses to run once the proxy has code, so a proxy deployed without init data stays uninitialized for good instead of going to the first caller. The implementations lock their own initializers. The validator refuses a new implementation that does not support `IKeyRegistry`, the interface live identities call on it.
+
+**The upgrade role holds every identity.** Whoever can upgrade the validator can rewrite every identity's keys and claims, and whoever can upgrade the factory can rewrite every wallet link. Restrict `upgradeToAndCall` on the three proxies to a dedicated `UPGRADER` role with `setTargetFunctionRole`, and grant it with an execution delay, so an upgrade is scheduled in the AccessManager and can be seen and cancelled before it runs. The delay only holds if the admin cannot skip it: give `UPGRADER` a grant delay (`setGrantDelay`), otherwise the admin can grant itself the role with no execution delay, and give each of the three proxies a target admin delay (`setTargetAdminDelay`), otherwise the admin can map `upgradeToAndCall` back to its own role or move the proxy to another authority at once. If no role is set, `upgradeToAndCall` falls to the AccessManager's admin role, with no delay.
 
 ## ERC-1271 signatures
 

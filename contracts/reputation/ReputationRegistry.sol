@@ -22,7 +22,10 @@
 
 pragma solidity ^0.8.27;
 
-import { AccessManaged } from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {
+    AccessManagedUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 
 import { IIdentityFactory } from "../factory/IIdentityFactory.sol";
 import { Errors } from "../libraries/Errors.sol";
@@ -41,22 +44,17 @@ import { IReputationRegistry } from "./IReputationRegistry.sol";
 ///           because the manager may want to score externally-deployed
 ///           identities by hand.
 ///         * No explicit entry returns `defaultFor[type]`, with the type read
-///           from the factory's record (via the immutable {IIdentityFactory}
-///           reference), never from the identity. Any address the factory did
+///           from the factory's record (via the {IIdentityFactory} set at
+///           initialization), never from the identity. Any address the factory did
 ///           not deploy has a zero record and reads `0`. This stops a random
 ///           contract from inheriting the CLAIM_ISSUER default just by
 ///           self-declaring a type; only the factory can mint that trust signal.
 ///
-///         Storage is namespaced under ERC-7201 so a future proxy variant slots
-///         in without a layout migration. v1 ships non-upgradeable.
-contract ReputationRegistry is IReputationRegistry, AccessManaged {
+///         Deployed behind an ERC-1967 proxy and upgraded through UUPS, gated by the
+///         AccessManager. All state is namespaced under ERC-7201.
+contract ReputationRegistry is IReputationRegistry, AccessManagedUpgradeable, UUPSUpgradeable {
 
-    /// @notice The factory whose type record gates the default-tier fallback.
-    ///         Immutable so the trust anchor is pinned at construction.
-    IIdentityFactory public immutable factory;
-
-    /// @dev EIP-7201 namespaced storage. All mutable state lives here so a
-    ///      future upgradeable variant doesn't collide with inherited slots.
+    /// @dev EIP-7201 namespaced storage, so an upgrade never collides with inherited slots.
     /// @custom:storage-location erc7201:onchainid.ReputationRegistry
     struct ReputationRegistryStorage {
         /// @dev Per-identity explicit entry. `setAt == 0` means no entry exists,
@@ -69,6 +67,9 @@ contract ReputationRegistry is IReputationRegistry, AccessManaged {
         ///      deciding whether a claim-add auto-approves. Tunable by
         ///      REPUTATION_MANAGER.
         uint128 claimAddThreshold;
+        /// @dev The factory whose type record gates the default-tier fallback. Written once
+        ///      at initialization; no setter, so the trust anchor stays pinned.
+        IIdentityFactory factory;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.ReputationRegistry")) - 1)) & ~bytes32(uint256(0xff))
@@ -82,14 +83,27 @@ contract ReputationRegistry is IReputationRegistry, AccessManaged {
         }
     }
 
-    /// @param initialAuthority AccessManager that backs every `restricted` write.
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param initialAuthority AccessManager that backs every `restricted` write and upgrade.
     /// @param identityFactory The IdentityFactory whose `identityTypeOf` record picks the
     ///                        default-tier fallback; no type reads as a zero score.
-    ///                        Reverts the deploy on zero.
-    constructor(address initialAuthority, address identityFactory) AccessManaged(initialAuthority) {
+    ///                        Reverts on zero.
+    function initialize(address initialAuthority, address identityFactory) external initializer {
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         require(initialAuthority != address(0), Errors.ZeroAddress());
         require(identityFactory != address(0), Errors.ZeroAddress());
-        factory = IIdentityFactory(identityFactory);
+        __AccessManaged_init(initialAuthority);
+        _storage().factory = IIdentityFactory(identityFactory);
+    }
+
+    /// @notice The factory whose type record gates the default-tier fallback.
+    function factory() external view returns (IIdentityFactory) {
+        return _storage().factory;
     }
 
     /// @inheritdoc IReputationRegistry
@@ -130,7 +144,7 @@ contract ReputationRegistry is IReputationRegistry, AccessManaged {
         // identity, so an arbitrary contract that self-declares its type cannot
         // inherit a default. A zero record means not factory-deployed. Manager-set
         // entries above bypass this gate by design.
-        uint256 identityType = factory.identityTypeOf(identity);
+        uint256 identityType = _storage().factory.identityTypeOf(identity);
         if (identityType == 0) {
             return 0;
         }
@@ -152,5 +166,9 @@ contract ReputationRegistry is IReputationRegistry, AccessManaged {
     function claimAddThreshold() external view returns (uint128) {
         return _storage().claimAddThreshold;
     }
+
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
+    function _authorizeUpgrade(address) internal override restricted { }
 
 }

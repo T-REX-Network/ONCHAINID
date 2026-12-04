@@ -19,6 +19,7 @@ import {
     MODULE_TYPE_FALLBACK,
     MODULE_TYPE_VALIDATOR
 } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import { Errors as OZErrors } from "@openzeppelin/contracts/utils/Errors.sol";
 import { MessageHashUtils } from "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol";
@@ -125,17 +126,19 @@ contract IdentityFactoryTest is OnchainIDSetup {
         IKeyExecutor(address(identity)).execute(address(onchainidSetup.idFactory), 0, call);
     }
 
-    // ============ constructor ============
+    // ============ initialize ============
 
     function test_revertBecauseAuthorityIsZeroAddress() public {
+        IdentityFactory implementation = new IdentityFactory();
+        bytes memory initCall = abi.encodeCall(IdentityFactory.initialize, (address(0)));
         vm.expectRevert(Errors.ZeroAddress.selector);
-        new IdentityFactory(address(0));
+        new ERC1967Proxy(address(implementation), initCall);
     }
 
     // ============ initializeBeacon ============
 
     function test_initializeBeacon_deploysAtCommittedSlot() public view {
-        // The setup factory's beacon lives at the address committed in the constructor,
+        // The setup factory's beacon lives at the address committed by the factory's address,
         // points at the Identity implementation and is owned by the factory itself.
         UpgradeableBeacon b = UpgradeableBeacon(onchainidSetup.idFactory.beacon());
         assertGt(address(b).code.length, 0, "beacon deployed at the committed slot");
@@ -144,13 +147,13 @@ contract IdentityFactoryTest is OnchainIDSetup {
     }
 
     /// @notice On a chain with the canonical CREATE2 derivation, the CREATE3 deploy lands exactly
-    ///         on the address committed in the constructor, so the BeaconAddressMismatch guard in
+    ///         on the address the factory commits to, so the BeaconAddressMismatch guard in
     ///         initializeBeacon never fires. On a divergent chain (zkSync Era et al.) it reverts
     ///         with that error instead of half-initializing; that branch cannot be reproduced on a
     ///         canonical EVM, which is what this suite runs on.
     function test_initializeBeacon_matchesCommittedAddressOnCanonicalChain() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory freshFactory = new IdentityFactory(address(am));
+        IdentityFactory freshFactory = IdentityHelper.deployIdentityFactory(address(am));
 
         address committed = freshFactory.beacon();
         assertEq(committed.code.length, 0, "committed slot starts empty");
@@ -206,8 +209,11 @@ contract IdentityFactoryTest is OnchainIDSetup {
     ///         so an upgrade to an implementation naming a different registry would silently
     ///         re-point every deployed identity at a registry holding none of their keys.
     function test_upgradeBeacon_revertForDifferentRegistryModule() public {
-        ERC734Validator otherRegistry =
-            new ERC734Validator(address(onchainidSetup.idFactory), address(onchainidSetup.reputationRegistry));
+        ERC734Validator otherRegistry = IdentityHelper.deployERC734Validator(
+            address(onchainidSetup.accessManager),
+            address(onchainidSetup.idFactory),
+            address(onchainidSetup.reputationRegistry)
+        );
         Identity newImpl = new Identity(address(otherRegistry), address(onchainidSetup.idFactory));
 
         vm.prank(deployer);
@@ -255,7 +261,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
     ///         `supportsInterface` at all, named by the implementation a new factory starts from.
     function test_initializeBeacon_revertWhenRegistryHasNoERC165() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory freshFactory = new IdentityFactory(address(am));
+        IdentityFactory freshFactory = IdentityHelper.deployIdentityFactory(address(am));
         address registryWithoutERC165 = address(new RegistryWithoutERC165());
         Identity freshImpl = new Identity(registryWithoutERC165, address(freshFactory));
         bytes4 required = freshImpl.requiredRegistryInterface();
@@ -276,7 +282,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
     /// @notice The candidate has to name this factory, otherwise the account's factory-gated
     ///         calls (linkAccount, revokeAccount, confirmCrossChainLink) stop answering to it.
     function test_upgradeBeacon_revertForDifferentFactory() public {
-        IdentityFactory otherFactory = new IdentityFactory(address(onchainidSetup.accessManager));
+        IdentityFactory otherFactory = IdentityHelper.deployIdentityFactory(address(onchainidSetup.accessManager));
         Identity newImpl = new Identity(address(onchainidSetup.signatureValidator), address(otherFactory));
 
         vm.prank(deployer);
@@ -349,7 +355,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
     function test_initializeBeacon_revertForZeroImplementation() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory freshFactory = new IdentityFactory(address(am));
+        IdentityFactory freshFactory = IdentityHelper.deployIdentityFactory(address(am));
 
         vm.prank(deployer);
         vm.expectRevert(Errors.ZeroAddress.selector);
@@ -358,7 +364,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
     function test_initializeBeacon_revertForUnauthorizedCaller() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory freshFactory = new IdentityFactory(address(am));
+        IdentityFactory freshFactory = IdentityHelper.deployIdentityFactory(address(am));
 
         vm.prank(alice);
         vm.expectRevert();
@@ -367,7 +373,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
     function test_createIdentity_revertWhenBeaconNotInitialized() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory freshFactory = new IdentityFactory(address(am));
+        IdentityFactory freshFactory = IdentityHelper.deployIdentityFactory(address(am));
         vm.prank(deployer);
         freshFactory.setIdentityTypePolicy(IdentityTypes.INDIVIDUAL, type(uint64).max, true, false);
 
@@ -2444,7 +2450,7 @@ contract IdentityFactoryTest is OnchainIDSetup {
 
     function test_createIdentity_revertWhenCreate2Fails() public {
         AccessManager am = new AccessManager(deployer);
-        IdentityFactory badFactory = new IdentityFactory(address(am));
+        IdentityFactory badFactory = IdentityHelper.deployIdentityFactory(address(am));
         RevertingIdentity revertingImpl =
             new RevertingIdentity(address(badFactory), address(onchainidSetup.signatureValidator));
         vm.prank(deployer);
