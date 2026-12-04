@@ -156,19 +156,21 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
 
         // 3. Auto-approve dispatches now; otherwise the request stays pending for {approve}.
         if (_canAutoApprove(account, callerKeyHash, _to)) {
-            _runApproved(account, executionId);
+            _runApproved(account, executionId, proposer);
         }
     }
 
     /// @notice Approve (or reject) a queued execution. Management-grade targets (the account, its
-    ///         factory, or the key registry) require MANAGEMENT; other external targets require ACTION.
+    ///         factory, the key registry, the EntryPoint, or a gateway the factory knows) require
+    ///         MANAGEMENT; other external targets require ACTION.
     /// @dev    This gate is target-level (MANAGEMENT vs ACTION). Per-selector claim granularity (e.g.
     ///         addClaim needing only CLAIM_SIGNER) is handled by the claim branch in `_canAutoApprove`
     ///         and the account's fallback dispatch, not here.
     function approve(uint256 _id, bool _shouldApprove) external returns (bool success) {
         // 1. Resolve account + ERC-2771 caller, fetch the queued request.
         address account = msg.sender;
-        bytes32 callerKeyHash = hashAddress(_msgSender());
+        address approver = _msgSender();
+        bytes32 callerKeyHash = hashAddress(approver);
         AccountState storage state = _state[account];
         Execution storage execution = state.executions[_id];
 
@@ -178,22 +180,24 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
         require(_id >= state.firstValidId, Errors.RequestInvalidated());
         require(!execution.executed, Errors.RequestAlreadyExecuted());
 
-        // 3. Authorize the approver. A management-grade target (the account, its factory, or the
-        // key registry) needs MANAGEMENT; other external targets need ACTION. Without this, an ACTION
-        // key could approve a queued factory call (e.g. terminally revoke a wallet) or a registry
-        // call (e.g. grant itself a MANAGEMENT key), dispatched under the module's MANAGEMENT key.
-        if (IIdentityAccount(account).isManagementTarget(execution.to)) {
-            require(
-                IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT),
-                Errors.SenderDoesNotHaveManagementKey()
-            );
-        } else {
+        // 3. Authorize the approver. A management-grade target (the account, its factory, the key
+        // registry, the EntryPoint, or a gateway the factory knows) needs MANAGEMENT; other
+        // external targets need ACTION. Without this, an ACTION key could approve a queued factory
+        // call (e.g. terminally revoke a wallet), a registry call (e.g. grant itself a MANAGEMENT
+        // key) or a gateway message (a link proposal), dispatched under the module's MANAGEMENT
+        // key.
+        // MANAGEMENT may approve any target, so the account is not asked; this is the same order
+        // as the account's own executor check.
+        bool approverHasManagement = IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.MANAGEMENT);
+        if (!approverHasManagement) {
+            bool targetIsManagementGrade = IIdentityAccount(account).isManagementTarget(execution.to);
+            require(!targetIsManagementGrade, Errors.SenderDoesNotHaveManagementKey());
             require(
                 IERC734(account).keyHasPurpose(callerKeyHash, KeyPurposes.ACTION), Errors.SenderDoesNotHaveActionKey()
             );
         }
 
-        emit Approved(account, _id, _shouldApprove);
+        emit Approved(account, _id, _shouldApprove, approver);
 
         // 4. Approval ⇒ the key that queued the request must still be able to propose, then
         //    dispatch now. A request whose proposer was revoked cannot run, but any authorized
@@ -203,7 +207,7 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
                 _canPropose(account, hashAddress(execution.proposer)),
                 Errors.ProposerNoLongerAuthorized(execution.proposer)
             );
-            return _runApproved(account, _id);
+            return _runApproved(account, _id, approver);
         }
         execution.executed = true;
         execution.approved = false;
@@ -221,7 +225,7 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
     }
 
     /// @dev Auto-approval policy. See contract NatSpec for the rule table. Module targets are
-    ///      not special-cased here: the account itself refuses to dispatch into its own modules
+    ///      not special-cased here: the account itself refuses to dispatch into any ERC-7579 module
     ///      (see {SmartAccount}), so such a request just fails there and emits `ExecutionFailed`.
     function _canAutoApprove(address account, bytes32 keyHash, address to) internal view returns (bool) {
         // OZ rewrites to 0 to the account before dispatch, so treat it as a self-call.
@@ -241,8 +245,9 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
         // or removeClaim on the account directly.
         if (to == account) return false;
 
-        // A management-grade target (the factory or the key registry) never auto-approves for a
-        // non-MANAGEMENT key; MANAGEMENT already returned above.
+        // A management-grade target (the factory, the key registry, the EntryPoint, or a gateway
+        // the factory knows) never auto-approves for a non-MANAGEMENT key; MANAGEMENT already
+        // returned above.
         if (IIdentityAccount(account).isManagementTarget(to)) return false;
 
         // External target: ACTION keys can dispatch directly.
@@ -267,7 +272,7 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
     /// @dev `executed`/`approved` are written before the dispatch on purpose: they are what stops
     ///      the target re-entering {approve} on the same id. They therefore cannot double as a
     ///      success flag, so the outcome is recorded separately in `succeeded`.
-    function _runApproved(address account, uint256 executionId) internal returns (bool success) {
+    function _runApproved(address account, uint256 executionId, address executor) internal returns (bool success) {
         Execution storage execution = _state[account].executions[executionId];
 
         execution.executed = true;
@@ -283,10 +288,10 @@ contract KeyApprovalModule is IERC7579Module, IKeyExecutor {
 
         try IERC7579Execution(account).executeFromExecutor(mode, executionCalldata) returns (bytes[] memory) {
             execution.succeeded = true;
-            emit Executed(account, executionId, to, value, data);
+            emit Executed(account, executionId, to, value, data, executor);
             return true;
         } catch {
-            emit ExecutionFailed(account, executionId, to, value, data);
+            emit ExecutionFailed(account, executionId, to, value, data, executor);
             return false;
         }
     }

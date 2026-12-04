@@ -40,33 +40,55 @@ interface IClaimIssuer is IIdentity {
     }
 
     /**
-     * @dev Emitted when a claim's digest is marked spent by the issuer (revoked).
-     *      The same digest may also be marked spent by `removeClaim` on the
+     * @dev Emitted when a claim is marked spent by the issuer (revoked).
+     *      The same claim may also be marked spent by `removeClaim` on the
      *      holder side; that path emits `ClaimRemoved` (see IERC735) instead.
      */
-    event ClaimRevoked(bytes32 indexed digest, address indexed issuer);
+    event ClaimRevoked(
+        bytes32 indexed claimStructHash, address indexed issuer, address indexed subject, uint256 topic, address caller
+    );
 
     /**
      * @dev Emitted when a claim is successfully added to an identity contract by this claim issuer.
      */
-    event ClaimAddedTo(address indexed identity, uint256 topic, bytes signature, Structs.ClaimData data);
+    event ClaimAddedTo(
+        address indexed identity, uint256 topic, bytes signature, Structs.ClaimData data, address caller
+    );
 
     /**
-     * @dev Mark a claim digest as spent. Canonical revocation entry point.
-     * @param digest the EIP-712 claim digest to mark spent.
+     * @dev Emitted when this claim issuer removes its claim on `topic` from an identity contract.
      */
-    function revokeClaimByDigest(bytes32 digest) external;
+    event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
 
     /**
-     * @dev Returns true if the digest has been marked spent (revoked or removed).
-     * @param digest the EIP-712 claim digest to check.
+     * @dev Mark a claim from this issuer as spent. The claim does not need to be signed or added
+     *      yet. Canonical revocation entry point. The claim's EIP-712 struct hash, which revocations
+     *      are keyed on, is computed from the claim itself, so a caller cannot pass the digest by
+     *      mistake and revoke nothing.
+     * @param _subject the identity the claim is about.
+     * @param _topic the claim topic.
+     * @param _data the claim's data, as signed.
      */
-    function isDigestRevoked(bytes32 digest) external view returns (bool);
+    function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external;
+
+    /**
+     * @dev Returns true if the claim has been marked spent (revoked or removed). Like {revokeClaim},
+     *      it takes the claim itself, so a caller cannot check the digest by mistake and read false.
+     * @param _subject the identity the claim is about.
+     * @param _topic the claim topic.
+     * @param _data the claim's data, as signed.
+     */
+    function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
+        external
+        view
+        returns (bool);
 
     /**
      * @dev Add a claim to a target identity contract. Validates that the signature is
-     *      from a CLAIM_SIGNER on this issuer, that the digest is not spent, and that
+     *      from a CLAIM_SIGNER on this issuer, that the claim is not spent, and that
      *      the time bounds in `_data` are honored before forwarding to the target.
+     *      The claim this issuer last pushed to the target under the same topic is revoked,
+     *      whatever handler the target runs, so it cannot be added back.
      */
     function addClaimTo(
         uint256 _topic,
@@ -76,6 +98,12 @@ interface IClaimIssuer is IIdentity {
         string calldata _uri,
         IIdentity _identity
     ) external;
+
+    /**
+     * @dev Remove this issuer's claim on `_topic` from a target identity contract. Needs a
+     *      MANAGEMENT key on this issuer.
+     */
+    function removeClaimFrom(uint256 _topic, IIdentity _identity) external;
 
     /**
      * @dev Checks if a claim is valid.

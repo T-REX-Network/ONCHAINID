@@ -22,28 +22,32 @@
 
 pragma solidity ^0.8.27;
 
-import { AccessManaged } from "@openzeppelin/contracts/access/manager/AccessManaged.sol";
+import {
+    AccessManagedUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagedUpgradeable.sol";
+import { NoncesUpgradeable } from "@openzeppelin/contracts-upgradeable/utils/NoncesUpgradeable.sol";
+import { EIP712Upgradeable } from "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol";
 import { IAccessManager } from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import { ERC4337Utils } from "@openzeppelin/contracts/account/utils/ERC4337Utils.sol";
 import { ERC7786Recipient } from "@openzeppelin/contracts/crosschain/ERC7786Recipient.sol";
-import { Nonces } from "@openzeppelin/contracts/utils/Nonces.sol";
-import { EIP712 } from "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import { SignatureChecker } from "@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol";
+import { ERC165Checker } from "@openzeppelin/contracts/utils/introspection/ERC165Checker.sol";
 import { EnumerableSet } from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
 
 import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 
 import { InteroperableAddress } from "@openzeppelin/contracts/utils/draft-InteroperableAddress.sol";
 
 import { Identity } from "../Identity.sol";
-import { IIdentity } from "../interface/IIdentity.sol";
 import { Errors } from "../libraries/Errors.sol";
 import { hashAddress } from "../libraries/Hashing.sol";
 import { KeyPurposes } from "../libraries/KeyPurposes.sol";
 import { KeyTypes } from "../libraries/KeyTypes.sol";
 import { Create3 } from "@openzeppelin/contracts/utils/Create3.sol";
 
-import { ERC734Validator } from "../modules/validators/ERC734Validator.sol";
+import { IKeyRegistry } from "../interface/IKeyRegistry.sol";
 import { Structs } from "../storage/Structs.sol";
 import { IIdentityFactory } from "./IIdentityFactory.sol";
 
@@ -72,7 +76,18 @@ import { IIdentityFactory } from "./IIdentityFactory.sol";
 ///
 ///         Wallets and signers share the same bytes shape. Bindings are sticky and
 ///         revocation is terminal.
-contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC7786Recipient {
+///
+///         Deployed behind an ERC-1967 proxy and upgraded through UUPS, gated by the
+///         AccessManager. Identity and beacon addresses derive from the proxy address, so an
+///         upgrade never moves them.
+contract IdentityFactory is
+    IIdentityFactory,
+    AccessManagedUpgradeable,
+    EIP712Upgradeable,
+    NoncesUpgradeable,
+    ERC7786Recipient,
+    UUPSUpgradeable
+{
 
     using EnumerableSet for EnumerableSet.Bytes32Set;
 
@@ -82,18 +97,6 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
     /// @dev CREATE3 salt for the beacon's predetermined slot.
     bytes32 private constant _BEACON_SALT = keccak256("onchainid.beacon.v1");
-
-    /// @notice OZ UpgradeableBeacon that every BeaconProxy delegates to. Owned by the factory
-    ///         itself, so upgrades run through {upgradeBeacon}, which is gated by the factory's
-    ///         current authority. Ownership is a stable anchor (the factory address never
-    ///         changes) while the real permission follows `authority()`, so an authority
-    ///         rotation can never leave a stale account able to upgrade every identity.
-    /// @dev The address is a CREATE3 slot committed at construction: it depends only on this
-    ///      factory's address and a fixed salt, so it can be an immutable even though the
-    ///      beacon itself can only exist after the factory (the beacon needs the Identity
-    ///      implementation, which needs the enshrined validator, which needs this factory).
-    ///      {initializeBeacon} deploys it there; identity deployment reverts until then.
-    address public immutable beacon;
 
     /// @dev One slot per wallet, keyed by keccak256(signer bytes). identity stays set
     ///      after revoke (sticky binding). record is written once for getAccounts()
@@ -134,7 +137,9 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     struct IdentityFactoryStorage {
         mapping(bytes32 walletKey => WalletEntry entry) wallets;
         mapping(address identity => EnumerableSet.Bytes32Set walletKeys) accounts;
-        mapping(address identity => bool deployedByFactory) isFactoryIdentity;
+        /// @dev Type recorded at creation, written once, no setter. Zero means "not
+        ///      deployed by this factory", so this doubles as the factory-identity flag.
+        mapping(address identity => uint256 identityType) identityTypes;
         /// @dev Per-type deploy policy. Unregistered types revert.
         mapping(uint256 identityType => TypePolicy policy) typePolicies;
         /// @dev Gateways trusted per origin chain. The key is
@@ -155,6 +160,11 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         ///      the management guarantee in {createIdentityFor} hold, because a caller cannot
         ///      install a contract of its own and act through it.
         mapping(uint256 identityType => Structs.ModuleInstall[] modules) typeModules;
+        /// @dev Gateways ever trusted for any origin chain, read by {isGateway}. Never cleared:
+        ///      a former gateway staying management-grade only restricts ACTION keys further.
+        mapping(address gateway => bool known) knownGateways;
+        /// @dev Gateways identities on this chain send through, set by {setOutboundGateway}.
+        mapping(address gateway => bool isOutbound) outboundGateways;
     }
 
     // keccak256(abi.encode(uint256(keccak256("onchainid.IdentityFactory")) - 1)) & ~bytes32(uint256(0xff))
@@ -168,19 +178,47 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         }
     }
 
-    /// @param initialAuthority AccessManager that backs every `restricted` function here.
+    constructor() {
+        _disableInitializers();
+    }
+
+    /// @param initialAuthority AccessManager that backs every `restricted` function here,
+    ///        upgrades of this factory included.
     /// @dev The EIP-712 domain version "1" is baked into every wallet link signature made
     ///      against this factory. It is not a release marker and does not follow the identity
-    ///      implementation version.
-    constructor(address initialAuthority) AccessManaged(initialAuthority) EIP712("IdentityFactory", "1") {
+    ///      implementation version, nor this factory's implementation: an upgrade keeps it.
+    function initialize(address initialAuthority) external initializer {
+        // An address has no code while its constructor runs, so this only passes while the
+        // proxy is being deployed with the init call.
+        require(address(this).code.length == 0, Errors.ProxyInitializedOutsideDeploy());
         require(initialAuthority != address(0), Errors.ZeroAddress());
-        beacon = Create3.computeAddress(_BEACON_SALT);
+        __AccessManaged_init(initialAuthority);
+        __EIP712_init("IdentityFactory", "1");
     }
+
+    /// @notice OZ UpgradeableBeacon that every BeaconProxy delegates to. Owned by the factory
+    ///         itself, so upgrades run through {upgradeBeacon}, which is gated by the factory's
+    ///         current authority. Ownership is a stable anchor (the factory address never
+    ///         changes) while the real permission follows `authority()`, so an authority
+    ///         rotation can never leave a stale account able to upgrade every identity.
+    /// @dev The address is a CREATE3 slot that depends only on this factory's (proxy) address
+    ///      and a fixed salt, so it is known before the beacon exists. The beacon can only exist
+    ///      after the factory (it needs the Identity implementation, which needs the enshrined
+    ///      validator, which needs this factory). {initializeBeacon} deploys it there; identity
+    ///      deployment reverts until then.
+    function beacon() public view returns (address) {
+        return Create3.computeAddress(_BEACON_SALT);
+    }
+
+    /// @dev Upgrades go through `upgradeToAndCall`, gated by the authority. `restricted` on an
+    ///      internal function is deliberate: `upgradeToAndCall` is its only entry point.
+    function _authorizeUpgrade(address) internal override restricted { }
 
     /// @inheritdoc IIdentityFactory
     function initializeBeacon(address implementation) external restricted {
         require(implementation != address(0), Errors.ZeroAddress());
-        require(beacon.code.length == 0, Errors.BeaconAlreadyInitialized());
+        address committedBeacon = beacon();
+        require(committedBeacon.code.length == 0, Errors.BeaconAlreadyInitialized());
         _checkImplementation(implementation, address(0));
         // Own the beacon from the factory. Upgrades then go through {upgradeBeacon}, which the
         // factory's live authority gates, so ownership never has to be re-transferred on an
@@ -191,16 +229,17 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             abi.encodePacked(type(UpgradeableBeacon).creationCode, abi.encode(implementation, address(this)))
         );
         // On chains with a non-canonical CREATE2 derivation (zkSync Era et al.) the beacon lands
-        // somewhere other than the address committed in the constructor. Fail loudly instead of
-        // leaving the factory permanently pointed at empty code.
-        require(deployed == beacon, Errors.BeaconAddressMismatch(beacon, deployed));
-        emit BeaconInitialized(implementation);
+        // somewhere other than the committed address. Fail loudly instead of leaving the factory
+        // permanently pointed at empty code.
+        require(deployed == committedBeacon, Errors.BeaconAddressMismatch(committedBeacon, deployed));
+        emit BeaconInitialized(implementation, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
     function upgradeBeacon(address newImplementation, string calldata expectedVersion) external restricted {
         require(newImplementation != address(0), Errors.ZeroAddress());
-        _checkImplementation(newImplementation, UpgradeableBeacon(beacon).implementation());
+        UpgradeableBeacon identityBeacon = UpgradeableBeacon(beacon());
+        _checkImplementation(newImplementation, identityBeacon.implementation());
 
         // The version string is compiled into the implementation. Without this check, a build
         // that forgot the version bump would leave every identity reporting a stale release.
@@ -209,8 +248,8 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             keccak256(bytes(actualVersion)) == keccak256(bytes(expectedVersion)),
             Errors.ImplementationVersionMismatch(expectedVersion, actualVersion)
         );
-        UpgradeableBeacon(beacon).upgradeTo(newImplementation);
-        emit BeaconUpgraded(newImplementation);
+        identityBeacon.upgradeTo(newImplementation);
+        emit BeaconUpgraded(newImplementation, actualVersion, msg.sender);
     }
 
     /// @dev Shape check for an implementation about to sit behind the beacon. An identity's
@@ -220,6 +259,12 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     ///      outgoing registry when there is one, and to have its own initializers locked.
     ///      `current` is the zero address on the initial deploy, where there is nothing to
     ///      stay continuous with.
+    /// @dev The registry must also support every function the candidate calls on it. The
+    ///      registry is kept across upgrades, but a new implementation may be built against a
+    ///      newer registry interface. Behind the beacon, every key write would then revert. The
+    ///      candidate names the {IKeyRegistry} interface id it was built with, and the registry
+    ///      must answer it through ERC-165. A registry older than this check has no
+    ///      `supportsInterface`, so it fails too.
     function _checkImplementation(address implementation, address current) private view {
         require(implementation.code.length != 0, Errors.ImplementationNotAContract(implementation));
         require(
@@ -236,6 +281,21 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             address actual = Identity(payable(implementation)).registryModule();
             require(actual == expected, Errors.ImplementationRegistryMismatch(expected, actual));
         }
+
+        address registry = Identity(payable(implementation)).registryModule();
+        bytes4 requiredInterface = Identity(payable(implementation)).requiredRegistryInterface();
+        require(
+            ERC165Checker.supportsInterface(registry, requiredInterface),
+            Errors.RegistryInterfaceNotSupported(registry, requiredInterface)
+        );
+
+        // The registry outlives the implementation and keeps ACTION keys off the EntryPoint by
+        // its fixed address, so an implementation on another EntryPoint would escape that guard.
+        address entryPoint = address(Identity(payable(implementation)).entryPoint());
+        require(
+            entryPoint == address(ERC4337Utils.ENTRYPOINT_V09),
+            Errors.ImplementationEntryPointMismatch(implementation, entryPoint)
+        );
     }
 
     /// @inheritdoc IIdentityFactory
@@ -243,18 +303,20 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         external
         restricted
     {
+        // Type 0 means "not deployed by this factory", so it can never be a real type.
+        require(_identityType != 0, Errors.ZeroIdentityType());
         // Single binding types skip the sole management check, their role gate is the only
         // thing standing between an open deploy and a hijacked contract identity. Refuse
         // the config instead of trusting every operator to remember that.
         require(!_singleBinding || _roleId != type(uint64).max, Errors.SingleBindingTypeCannotBePublic(_identityType));
         _storage().typePolicies[_identityType] = TypePolicy(_roleId, _selfDeployable, _singleBinding, true);
-        emit IdentityTypePolicySet(_identityType, _roleId, _selfDeployable, _singleBinding);
+        emit IdentityTypePolicySet(_identityType, _roleId, _selfDeployable, _singleBinding, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
     function removeIdentityTypePolicy(uint256 _identityType) external restricted {
         delete _storage().typePolicies[_identityType];
-        emit IdentityTypePolicyRemoved(_identityType);
+        emit IdentityTypePolicyRemoved(_identityType, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
@@ -269,7 +331,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         for (uint256 i = 0; i < _modules.length; i++) {
             stored.push(_modules[i]);
         }
-        emit IdentityTypeModulesSet(_identityType, _modules);
+        emit IdentityTypeModulesSet(_identityType, _modules, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
@@ -292,7 +354,13 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // addresses here and envelopes in linkAccount, the same wallet would hash to
         // two different keys and sticky binding would not catch the collision.
         bytes memory account = InteroperableAddress.formatEvmV1(block.chainid, msg.sender);
-        return _doCreateIdentity(account, _identityType, _salt, _keys);
+
+        // Same rule as createIdentityFor: the wallet being bound has to manage the identity
+        // alone. The binding is sticky, so a self-deploy with someone else's MANAGEMENT key
+        // would leave this wallet stuck on an identity it does not control.
+        address identity = _doCreateIdentity(account, _identityType, _salt, _keys);
+        if (!policy.singleBinding) _requireSoleManagementKey(identity, msg.sender);
+        return identity;
     }
 
     /// @inheritdoc IIdentityFactory
@@ -367,7 +435,8 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
         // Only identities this factory deployed can pull wallets in. Otherwise random
         // contracts could register themselves and feed bogus claims to T-REX modules.
-        require(_storage().isFactoryIdentity[msg.sender], Errors.NotFactoryIdentity(msg.sender));
+        require(_storage().identityTypes[msg.sender] != 0, Errors.NotFactoryIdentity(msg.sender));
+        require(!_isSingleBinding(msg.sender), Errors.CannotLinkToAssetIdentity(msg.sender));
 
         bytes32 digest = _hashTypedDataV4(
             keccak256(abi.encode(_LINK_ACCOUNT_TYPEHASH, keccak256(account), msg.sender, nonce, expiry))
@@ -384,7 +453,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // encoding of the same wallet consumes one nonce sequence.
         _useCheckedNonce(_addressKeyForAccount(account), nonce);
 
-        _linkAccount(account, msg.sender);
+        _linkAccount(account, msg.sender, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
@@ -392,14 +461,12 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // Symmetric with the link guard: a single-binding identity cannot re-link a
         // fresh account because the bound contract can't sign a LinkAccount digest,
         // so allowing revoke would orphan the factory's discovery entry permanently.
-        require(
-            !_storage().typePolicies[IIdentity(msg.sender).getIdentityType()].singleBinding,
-            Errors.CannotRevokeFromNonSigningIdentity(msg.sender)
-        );
+        // The type is read from our own record, never from the caller.
+        require(!_isSingleBinding(msg.sender), Errors.CannotRevokeFromNonSigningIdentity(msg.sender));
 
         bytes32 key = _walletKey(account);
         require(_storage().wallets[key].identity == msg.sender, Errors.WalletNotLinkedToIdentity(account));
-        _revokeAccount(account, msg.sender);
+        _revokeAccount(account, msg.sender, msg.sender);
     }
 
     // ============ ERC-7786 — cross-chain wallet linking ============
@@ -411,7 +478,26 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     {
         require(gateway != address(0), Errors.ZeroAddress());
         _storage().trustedGateways[gateway][_originKey(chainType, chainReference)] = trusted;
-        emit TrustedGatewaySet(gateway, chainType, chainReference, trusted);
+        if (trusted) {
+            _storage().knownGateways[gateway] = true;
+        }
+        emit TrustedGatewaySet(gateway, chainType, chainReference, trusted, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function setOutboundGateway(address gateway, bool isOutbound) external restricted {
+        require(gateway != address(0), Errors.ZeroAddress());
+        _storage().outboundGateways[gateway] = isOutbound;
+        emit OutboundGatewaySet(gateway, isOutbound, msg.sender);
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function isGateway(address gateway) external view returns (bool) {
+        // A gateway identities on this chain send through.
+        if (_storage().outboundGateways[gateway]) return true;
+
+        // A gateway this chain ever received through.
+        return _storage().knownGateways[gateway];
     }
 
     /// @inheritdoc IIdentityFactory
@@ -427,7 +513,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     function setTrustedVerifier(address verifier, bool trusted) external restricted {
         require(verifier != address(0), Errors.ZeroAddress());
         _storage().trustedVerifiers[verifier] = trusted;
-        emit TrustedVerifierSet(verifier, trusted);
+        emit TrustedVerifierSet(verifier, trusted, msg.sender);
     }
 
     /// @inheritdoc IIdentityFactory
@@ -467,7 +553,8 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         }
 
         require(block.timestamp <= pending.expiry, Errors.PendingCrossChainLinkExpired(pending.expiry));
-        _linkAccount(account, msg.sender);
+        require(!_isSingleBinding(msg.sender), Errors.CannotLinkToAssetIdentity(msg.sender));
+        _linkAccount(account, msg.sender, msg.sender);
         emit CrossChainLinkConfirmed(account, msg.sender);
     }
 
@@ -489,15 +576,13 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     ///      Replay across receiveIds is prevented by the gateway per ERC-7786; we
     ///      add wallet-level replay protection via sticky binding (an active or
     ///      revoked entry blocks fresh proposals from taking effect on confirm).
-    function _processMessage(
-        address, /* gateway */
-        bytes32, /* receiveId */
-        bytes calldata sender,
-        bytes calldata payload
-    )
+    function _processMessage(address gateway, bytes32 receiveId, bytes calldata sender, bytes calldata payload)
         internal
         override
     {
+        // OZ's receiveMessage is payable, but nothing here can send ether back out.
+        require(msg.value == 0, Errors.CrossChainMessageWithValue(msg.value));
+
         (bytes memory walletEnvelope, address identity, uint256 expiry) = abi.decode(payload, (bytes, address, uint256));
 
         // The wallet must originate the bridge call itself. `sender` is the
@@ -518,7 +603,11 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         require(!isEvm || chainId != block.chainid, Errors.CrossChainLinkForLocalWallet(walletEnvelope));
 
         require(block.timestamp <= expiry, Errors.PendingCrossChainLinkExpired(expiry));
-        require(_storage().isFactoryIdentity[identity], Errors.NotFactoryIdentity(identity));
+        require(_storage().identityTypes[identity] != 0, Errors.NotFactoryIdentity(identity));
+
+        // Fails at delivery what the confirm step would refuse anyway, so no proposal is staged
+        // and announced for a link that can never settle.
+        _requireWalletIsNotAnotherIdentity(walletEnvelope, identity);
 
         // The canonical key collapses padded variants of the envelope, so a linked
         // or revoked wallet cannot be re-proposed under a different encoding.
@@ -533,7 +622,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // be confirmed. Safe to overwrite because the status check above rejects
         // any wallet that is already linked or revoked.
         _storage().pendingLinks[key] = PendingLink({ identity: identity, expiry: expiry });
-        emit PendingCrossChainLinkProposed(walletEnvelope, identity, expiry);
+        emit PendingCrossChainLinkProposed(walletEnvelope, identity, expiry, gateway, receiveId);
     }
 
     /// @inheritdoc IIdentityFactory
@@ -568,8 +657,26 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     }
 
     /// @inheritdoc IIdentityFactory
+    function getIdentityWithType(bytes calldata account)
+        external
+        view
+        returns (address identity, uint256 identityType)
+    {
+        WalletEntry storage entry = _storage().wallets[_walletKey(account)];
+        if (entry.status != AccountStatus.Active) {
+            return (address(0), 0);
+        }
+        return (entry.identity, _storage().identityTypes[entry.identity]);
+    }
+
+    /// @inheritdoc IIdentityFactory
     function isFactoryIdentity(address identity) external view returns (bool) {
-        return _storage().isFactoryIdentity[identity];
+        return _storage().identityTypes[identity] != 0;
+    }
+
+    /// @inheritdoc IIdentityFactory
+    function identityTypeOf(address identity) external view returns (uint256) {
+        return _storage().identityTypes[identity];
     }
 
     /// @inheritdoc IIdentityFactory
@@ -622,7 +729,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     ///      Read through `registryModule()` rather than the account, so a fallback handler
     ///      the caller installed cannot answer these reads (M-04).
     function _requireSoleManagementKey(address identity, address _account) private view {
-        ERC734Validator registry = ERC734Validator(Identity(payable(identity)).registryModule());
+        IKeyRegistry registry = IKeyRegistry(Identity(payable(identity)).registryModule());
 
         require(
             registry.keyHasPurpose(identity, hashAddress(_account), KeyPurposes.MANAGEMENT),
@@ -667,7 +774,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // guaranteed here. Asset identities are deployed for a token contract and the token
         // is auto-linked as the identity's sole wallet like any other signer; the difference
         // is the identity's `type`. Off-chain readers can recover the token by reading
-        // `getAccounts(identity, 0, 1)[0]` and checking `getIdentityType()`.
+        // `getAccounts(identity, 0, 1)[0]` and checking `identityTypeOf(identity)`.
         //
         // Refuse a zero account: it gets linked as a wallet below and bindings are sticky,
         // so the identity would be stuck with an account nobody can sign for.
@@ -692,33 +799,60 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         // is answered by the canonical key store and not by any handler the caller installed.
         // `registryModule()` is a plain function on the beacon-controlled implementation.
         require(
-            ERC734Validator(Identity(payable(identity)).registryModule())
+            IKeyRegistry(Identity(payable(identity)).registryModule())
             .getKeysByPurpose(identity, KeyPurposes.MANAGEMENT)
             .length >= 1,
             Errors.NoManagementKeyInKeys()
         );
 
-        // Mark factory-deployed BEFORE linking so a re-entrant module can't pretend
-        // to be a non-factory caller.
-        _storage().isFactoryIdentity[identity] = true;
-        _linkAccount(_account, identity);
+        // Record the type BEFORE linking so a re-entrant module can't pretend to be a
+        // non-factory caller. This is the authoritative type record: consumers read it
+        // from here instead of asking the identity, which could answer anything. Nonzero
+        // by construction and written exactly once, so it doubles as the factory flag.
+        _storage().identityTypes[identity] = _identityType;
+        emit IdentityTypeRecorded(identity, _identityType);
+
+        // An identity resolves to itself: seed the entry directly so every resolution view
+        // answers it as Active without an extra branch. T-REX attributes positions through
+        // getIdentityIncludingRevoked, so that view must agree with getIdentity here. This
+        // is not a real account binding: it skips the `accounts` set, so it can never be
+        // revoked or enumerated, and it emits no AccountLinked.
+        bytes memory selfAccount = InteroperableAddress.formatEvmV1(block.chainid, identity);
+        WalletEntry storage selfEntry = _storage().wallets[keccak256(selfAccount)];
+        // CREATE3 makes the address known before deploy, so createIdentityFor may already have
+        // linked it as a wallet of another identity. Revoke that link first, so the address
+        // leaves that identity's account set and indexers see it go. A link that was already
+        // revoked is overwritten below: the address now resolves to itself.
+        if (selfEntry.status == AccountStatus.Active) {
+            _revokeAccount(selfAccount, selfEntry.identity, msg.sender);
+        }
+        selfEntry.identity = identity;
+        selfEntry.status = AccountStatus.Active;
+
+        _linkAccount(_account, identity, msg.sender);
+
+        emit IdentityDeployed(identity, _account, _identityType, msg.sender);
     }
 
     /// @dev Link rule. Enforces sticky binding and terminal revocation. Tokens and
     ///      wallets share the same keyspace, so the same address or signer can only
     ///      live in one entry, so there's no separate collision check needed.
-    function _linkAccount(bytes memory account, address identity) internal {
+    function _linkAccount(bytes memory account, address identity, address caller) internal {
         // Normalize first so the key, the stored record and the emitted event all
         // carry the canonical form no matter which encoding the caller supplied.
         // This parses too, so a raw byte string can never become an enumerable record.
         account = _canonicalEnvelope(account);
 
+        // Every link path funnels through here (deploy auto-link, linkAccount, cross-chain
+        // confirm), so this rule holds for all of them.
+        _requireWalletIsNotAnotherIdentity(account, identity);
+
         // A single-binding identity takes exactly one account: the first, which is
         // the factory's auto-link at deploy. Anything after that would break the
-        // 1:1 contract↔identity mapping.
+        // 1:1 contract↔identity mapping. The type is read from our own record
+        // (written before the auto-link runs), never from the identity.
         require(
-            !_storage().typePolicies[IIdentity(identity).getIdentityType()].singleBinding
-                || _storage().accounts[identity].length() == 0,
+            !_isSingleBinding(identity) || _storage().accounts[identity].length() == 0,
             Errors.CannotLinkToAssetIdentity(identity)
         );
 
@@ -742,7 +876,24 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
             entry.record = account;
         }
 
-        emit AccountLinked(account, identity);
+        emit AccountLinked(account, identity, caller);
+    }
+
+    /// @dev Refuses linking a factory identity as a wallet of another identity.
+    function _requireWalletIsNotAnotherIdentity(bytes memory account, address identity) private view {
+        (bool isEvm, uint256 chainId, address walletAddress) = InteroperableAddress.tryParseEvmV1(account);
+
+        // CREATE3 gives an identity the same address on every chain, so the chain id is ignored.
+        bool walletIsAFactoryIdentity = isEvm && _storage().identityTypes[walletAddress] != 0;
+
+        // An identity may link its own address on another chain to itself.
+        bool walletIsThisIdentityOnAnotherChain = walletAddress == identity && chainId != block.chainid;
+
+        // An identity already resolves to itself, so a second link would make it ambiguous.
+        require(
+            !walletIsAFactoryIdentity || walletIsThisIdentityOnAnotherChain,
+            Errors.CannotLinkFactoryIdentity(walletAddress)
+        );
     }
 
     /// @dev Revoke rule. Flips status to Revoked and drops the wallet from the active
@@ -750,7 +901,7 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
     ///      getIdentityIncludingRevoked. Revoking the last wallet leaves the active set
     ///      empty but the identity manageable: keys are a separate namespace, so a
     ///      MANAGEMENT key can still link a fresh wallet.
-    function _revokeAccount(bytes memory account, address identity) internal {
+    function _revokeAccount(bytes memory account, address identity, address caller) internal {
         account = _canonicalEnvelope(account);
         bytes32 key = keccak256(account);
         WalletEntry storage entry = _storage().wallets[key];
@@ -759,7 +910,16 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
 
         entry.status = AccountStatus.Revoked;
 
-        emit AccountRevoked(account, identity);
+        emit AccountRevoked(account, identity, caller);
+    }
+
+    /// @dev Whether `identity`'s type binds it to the one account it got at deploy. The account
+    ///      set alone does not show it: it empties when that account deploys as an identity
+    ///      (see {_doCreateIdentity}), so the link entry points check the type, not the count.
+    function _isSingleBinding(address identity) private view returns (bool) {
+        uint256 identityType = _storage().identityTypes[identity];
+        TypePolicy storage policy = _storage().typePolicies[identityType];
+        return policy.singleBinding;
     }
 
     function _accountsRange(address identity, uint256 start, uint256 end) private view returns (bytes[] memory out) {
@@ -808,9 +968,10 @@ contract IdentityFactory is IIdentityFactory, AccessManaged, EIP712, Nonces, ERC
         Structs.KeyParam[] memory _keys,
         Structs.ModuleInstall[] memory _modules
     ) private returns (address) {
-        require(beacon.code.length != 0, Errors.BeaconNotInitialized());
+        address identityBeacon = beacon();
+        require(identityBeacon.code.length != 0, Errors.BeaconNotInitialized());
         bytes memory initData = abi.encodeCall(Identity.initialize, (_identityType, _keys, _modules));
-        bytes memory bytecode = abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(beacon, initData));
+        bytes memory bytecode = abi.encodePacked(type(BeaconProxy).creationCode, abi.encode(identityBeacon, initData));
 
         return Create3.deploy(0, deploySalt, bytecode);
     }
