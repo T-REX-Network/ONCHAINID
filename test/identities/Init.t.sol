@@ -4,12 +4,16 @@ pragma solidity ^0.8.27;
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { Initializable } from "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import { MODULE_TYPE_FALLBACK } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
+import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import { Identity } from "contracts/Identity.sol";
 import { IERC734 } from "contracts/interface/IERC734.sol";
 import { IERC735 } from "contracts/interface/IERC735.sol";
 import { IIdentity } from "contracts/interface/IIdentity.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
 import { IdentityTypes } from "contracts/libraries/IdentityTypes.sol";
+import { KeyPurposes } from "contracts/libraries/KeyPurposes.sol";
+import { KeyTypes } from "contracts/libraries/KeyTypes.sol";
 import { Structs } from "contracts/storage/Structs.sol";
 
 contract InitTest is OnchainIDSetup {
@@ -29,9 +33,58 @@ contract InitTest is OnchainIDSetup {
         libraryImpl.initialize(IdentityTypes.INDIVIDUAL, new Structs.KeyParam[](0), new Structs.ModuleInstall[](0));
     }
 
+    /// @notice An EOA that delegates to the implementation through EIP-7702 runs it on its own,
+    ///         empty storage. `initialize` must still refuse, or the first caller would set the
+    ///         keys and execute as the EOA.
+    /// forge-config: default.evm_version = "prague"
+    function test_initialize_RevertWhen_AnAttackerInitializesAnEOAThatDelegatesToTheImplementation() public {
+        address implementation = UpgradeableBeacon(onchainidSetup.idFactory.beacon()).implementation();
+        address delegatingEoa = makeAddr("delegatingEoa");
+        bytes memory eip7702Delegation = abi.encodePacked(hex"ef0100", implementation);
+        vm.etch(delegatingEoa, eip7702Delegation);
+
+        address attacker = makeAddr("attacker");
+        Structs.KeyParam[] memory attackerKeys = new Structs.KeyParam[](1);
+        attackerKeys[0] = Structs.KeyParam({
+            keyHash: keccak256(abi.encodePacked(attacker)),
+            purpose: KeyPurposes.MANAGEMENT,
+            keyType: KeyTypes.ECDSA,
+            signerData: abi.encodePacked(attacker),
+            clientData: ""
+        });
+        Structs.ModuleInstall[] memory stockModules =
+            onchainidSetup.idFactory.getIdentityTypeModules(IdentityTypes.INDIVIDUAL);
+
+        vm.prank(attacker);
+        vm.expectRevert(Errors.IdentityInitializedOutsideDeploy.selector);
+        Identity(payable(delegatingEoa)).initialize(IdentityTypes.INDIVIDUAL, attackerKeys, stockModules);
+    }
+
+    /// @notice A proxy deployed without init data can no longer be initialized afterwards, so
+    ///         nobody can claim it by initializing it first.
+    function test_initialize_RevertWhen_AProxyDeployedWithoutInitDataIsInitializedLater() public {
+        BeaconProxy uninitializedProxy = new BeaconProxy(onchainidSetup.idFactory.beacon(), "");
+
+        address attacker = makeAddr("attacker");
+        Structs.KeyParam[] memory attackerKeys = new Structs.KeyParam[](1);
+        attackerKeys[0] = Structs.KeyParam({
+            keyHash: keccak256(abi.encodePacked(attacker)),
+            purpose: KeyPurposes.MANAGEMENT,
+            keyType: KeyTypes.ECDSA,
+            signerData: abi.encodePacked(attacker),
+            clientData: ""
+        });
+        Structs.ModuleInstall[] memory stockModules =
+            onchainidSetup.idFactory.getIdentityTypeModules(IdentityTypes.INDIVIDUAL);
+
+        vm.prank(attacker);
+        vm.expectRevert(Errors.IdentityInitializedOutsideDeploy.selector);
+        Identity(payable(address(uninitializedProxy))).initialize(IdentityTypes.INDIVIDUAL, attackerKeys, stockModules);
+    }
+
     function test_versionInitializedWhenDeployedAsRegularContract() public {
         Identity identityImplementation = getIdentityImplementation();
-        assertEq(identityImplementation.version(), "3.0.0");
+        assertEq(identityImplementation.version(), "3.1.0");
     }
 
     function test_revert_whenCallingLibraryImplementationDirectly() public {
@@ -46,7 +99,7 @@ contract InitTest is OnchainIDSetup {
     }
 
     function test_accountId_returnsExpectedValue() public view {
-        assertEq(aliceIdentity.accountId(), "trex.onchainid.identity.v3.0.0");
+        assertEq(aliceIdentity.accountId(), "trex.onchainid.identity.v3.1.0");
     }
 
     function test_supportsERC165InterfaceDetection() public {

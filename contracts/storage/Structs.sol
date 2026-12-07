@@ -132,7 +132,7 @@ library Structs {
 
     /// @dev Caps on the dynamic fields of {Claim} and {ClaimData}, enforced when a claim is
     ///      added. They keep every claim small enough to remove in one block.
-    uint256 internal constant MAX_CLAIM_SIGNATURE_LENGTH = 2048;
+    uint256 internal constant MAX_CLAIM_SIGNATURE_LENGTH = 8192;
     uint256 internal constant MAX_CLAIM_PAYLOAD_LENGTH = 2048;
     uint256 internal constant MAX_CLAIM_URI_LENGTH = 2048;
 
