@@ -279,6 +279,11 @@ contract EASClaimIssuer is IClaimIssuer, AccessManaged {
     }
 
     /// @inheritdoc IClaimIssuer
+    function revokeSigningKey(bytes32, uint64) external pure {
+        revert Errors.EASNotSupported();
+    }
+
+    /// @inheritdoc IClaimIssuer
     function addClaimTo(uint256, uint256, bytes calldata, Structs.ClaimData calldata, string calldata, IIdentity)
         external
         pure
