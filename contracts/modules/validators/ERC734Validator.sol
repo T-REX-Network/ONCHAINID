@@ -116,8 +116,10 @@ contract ERC734Validator is
     ///      every other purpose. `claims` / `claimsByTopic` / `revokedClaims` hold the claim
     ///      registry (see the claims section below). `claimTopics` lists every topic with at
     ///      least one claim. `lastClaimAddedTo` is the claim this account, as an issuer, last
-    ///      pushed through {addClaimTo} per subject and topic. New fields are appended last so
-    ///      the fields before them keep their slots.
+    ///      pushed through {addClaimTo} per subject and topic. `signingKeyRevokedAt` is, per revoked
+    ///      claim signing key, the date its claims must be strictly before to stay valid; 0 keeps
+    ///      none (see {revokeSigningKey}). New fields are appended last so the fields before them
+    ///      keep their slots.
     struct AccountRegistry {
         mapping(bytes32 keyHash => Key) keys;
         mapping(uint256 purpose => EnumerableSet.Bytes32Set) byPurpose;
@@ -127,6 +129,7 @@ contract ERC734Validator is
         mapping(bytes32 claimStructHash => bool) revokedClaims;
         EnumerableSet.UintSet claimTopics;
         mapping(address subject => mapping(uint256 topic => bytes32 claimStructHash)) lastClaimAddedTo;
+        mapping(bytes32 keyHash => uint64 revokedAt) signingKeyRevokedAt;
     }
 
     /// @dev One registry per account. Singleton deployment shared across all installers.
@@ -158,6 +161,11 @@ contract ERC734Validator is
     error InvalidPurpose(uint256 purpose);
     /// @dev The grantee is this module itself. See the guard in {_addKey}.
     error ModuleCannotBeKey();
+    /// @dev A revocation in the future would let the revoked key sign claims dated up to it.
+    error SigningKeyRevokedInTheFuture(bytes32 keyHash, uint64 revokedAt);
+    /// @dev A MANAGEMENT key counts as a claim signer whatever its other purposes, so revoking it
+    ///      would not stop its claims. Remove its MANAGEMENT purpose first.
+    error SigningKeyHoldsManagement(bytes32 keyHash);
 
     /// @dev `caller` on KeyAdded and KeyRemoved is whoever called the account, so it depends on
     ///      the path. A MANAGEMENT key calling the account directly: that key. A user op or an
@@ -212,6 +220,10 @@ contract ERC734Validator is
 
     /// @notice Emitted when `removeClaimFrom` removes this issuer's claim from another identity.
     event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
+
+    /// @notice Emitted when `revokeSigningKey` revokes a key of issuer `account`: from now on, the
+    ///         claims that key signed are valid only when dated strictly before `revokedAt`.
+    event SigningKeyRevoked(address indexed account, bytes32 indexed keyHash, uint64 revokedAt, address caller);
 
     constructor() {
         _disableInitializers();
@@ -327,7 +339,12 @@ contract ERC734Validator is
     ///      manager count. The guard is skipped for MODULE keys: they hold no signing
     ///      authority, so removing them can never strand the identity.
     function removeKey(bytes32 keyHash, uint256 purpose, address caller) external {
-        AccountRegistry storage registry = _store().registries[msg.sender];
+        _removeKeyPurpose(msg.sender, keyHash, purpose, caller);
+    }
+
+    /// @dev Shared by {removeKey} and {_revokeSigningKey}, which removes the CLAIM_SIGNER purpose.
+    function _removeKeyPurpose(address account, bytes32 keyHash, uint256 purpose, address caller) private {
+        AccountRegistry storage registry = _store().registries[account];
         require(registry.allKeys.contains(keyHash), KeyNotRegistered(keyHash));
         Key storage key = registry.keys[keyHash];
 
@@ -342,7 +359,7 @@ contract ERC734Validator is
             registry.allKeys.remove(keyHash);
         }
 
-        emit KeyRemoved(msg.sender, keyHash, purpose, caller);
+        emit KeyRemoved(account, keyHash, purpose, caller);
     }
 
     /// @notice `IERC734.keyHasPurpose`, scoped to `account`. MANAGEMENT satisfies any purpose.
@@ -752,6 +769,10 @@ contract ERC734Validator is
         if (purpose != KeyPurposes.MANAGEMENT || key.keyType != KeyTypes.MODULE) {
             registry.byPurpose[purpose].add(keyHash);
         }
+        // CLAIM_SIGNER and MANAGEMENT both make the key a claim signer again, which ends its
+        // revocation: a later removeKey then drops all its claims, like any removed key.
+        bool purposeSignsClaims = purpose == KeyPurposes.CLAIM_SIGNER || purpose == KeyPurposes.MANAGEMENT;
+        if (purposeSignsClaims) delete registry.signingKeyRevokedAt[keyHash];
         emit KeyAdded(account, keyHash, purpose, keyType, key.signerData, key.clientData, caller);
     }
 
@@ -1006,6 +1027,39 @@ contract ERC734Validator is
         emit ClaimRevoked(claimStructHash, account, _subject, _topic, caller);
     }
 
+    /// @notice Retire a claim signing key but keep its claims dated before `revokedAt`: the time the
+    ///         issuer stopped using it, or 0 for a leaked key, since a claim's date is written by its
+    ///         signer. Adding the key back as CLAIM_SIGNER or MANAGEMENT ends the revocation.
+    /// @dev The issuer calling itself is accepted, as for `removeKey`: a self-call only comes from a
+    ///      MANAGEMENT-authorized user op or executor, so managers without a direct key can rotate.
+    function revokeSigningKey(bytes32 keyHash, uint64 revokedAt) external {
+        address account = msg.sender;
+        address caller = _claimCaller();
+        bool callerIsTheIssuerItself = caller == account;
+        if (!callerIsTheIssuerItself) _requireManagement(account, caller);
+        _revokeSigningKey(account, keyHash, revokedAt, caller);
+    }
+
+    /// @dev Records `revokedAt` for `keyHash` on `account`, removing its CLAIM_SIGNER purpose the
+    ///      first time. The caller is already checked by {revokeSigningKey}.
+    function _revokeSigningKey(address account, bytes32 keyHash, uint64 revokedAt, address caller) private {
+        require(revokedAt <= block.timestamp, SigningKeyRevokedInTheFuture(keyHash, revokedAt));
+        AccountRegistry storage registry = _store().registries[account];
+        // A rotated key already lost CLAIM_SIGNER, so a later call only changes its date. A key
+        // revoked with 0 keeps no claim, like a removed key, and does not count as rotated.
+        bool keyWasRotatedBefore = registry.signingKeyRevokedAt[keyHash] != 0;
+
+        if (!keyWasRotatedBefore) {
+            bool keyHoldsManagement = registry.keys[keyHash].purposes.contains(KeyPurposes.MANAGEMENT);
+            require(!keyHoldsManagement, SigningKeyHoldsManagement(keyHash));
+            // Reverts unless the key holds CLAIM_SIGNER itself.
+            _removeKeyPurpose(account, keyHash, KeyPurposes.CLAIM_SIGNER, caller);
+        }
+
+        registry.signingKeyRevokedAt[keyHash] = revokedAt;
+        emit SigningKeyRevoked(account, keyHash, revokedAt, caller);
+    }
+
     /// @notice True if the claim was revoked by the calling issuer (via revoke or removal).
     function isClaimRevoked(address _subject, uint256 _topic, Structs.ClaimData calldata _data)
         external
@@ -1161,7 +1215,8 @@ contract ERC734Validator is
     }
 
     /// @dev Detailed claim validity. Checks are ordered cheapest first: time bounds, revoked
-    ///      claim, signature shape, CLAIM_SIGNER on the issuer, then cryptographic verification.
+    ///      claim, signature shape, CLAIM_SIGNER on the issuer or a claim issued before its key was
+    ///      revoked, then cryptographic verification.
     function _getClaimStatus(
         address account,
         IIdentity _identity,
@@ -1181,8 +1236,14 @@ contract ERC734Validator is
         if (sig.length < 128) return IClaimIssuer.ClaimStatus.BadSignature;
         (bytes memory signer, bytes memory rawSig) = abi.decode(sig, (bytes, bytes));
         if (signer.length < 20) return IClaimIssuer.ClaimStatus.BadSignature;
-        if (!keyHasPurpose(account, keccak256(signer), KeyPurposes.CLAIM_SIGNER)) {
-            return IClaimIssuer.ClaimStatus.NotIssued;
+        bytes32 signerKeyHash = keccak256(signer);
+        bool signerIsClaimKey = keyHasPurpose(account, signerKeyHash, KeyPurposes.CLAIM_SIGNER);
+        if (!signerIsClaimKey) {
+            // A revoked key keeps the claims dated before `revokedAt`; a key never revoked or
+            // revoked with 0 keeps none.
+            uint64 revokedAt = _store().registries[account].signingKeyRevokedAt[signerKeyHash];
+            bool claimIssuedBeforeRevocation = data.issuedAt < revokedAt;
+            if (!claimIssuedBeforeRevocation) return IClaimIssuer.ClaimStatus.NotIssued;
         }
         bytes32 digest = _getClaimDigest(account, address(_identity), topic, data);
         if (digest == bytes32(0)) return IClaimIssuer.ClaimStatus.BadSignature;
