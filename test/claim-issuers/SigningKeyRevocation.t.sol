@@ -50,8 +50,6 @@ contract SigningKeyRevocationTest is OnchainIDSetup {
         oldSignerKeyHash = ClaimSignerHelper.addressToKey(oldSigner);
         _addIssuerKey(oldSigner, KeyPurposes.CLAIM_SIGNER);
 
-        // An issuer deployed before this feature installs the new selector once.
-        _installIssuerFallback(ERC734Validator.revokeSigningKey.selector);
         // getClaimStatus is not in the test issuer's default bundle; the tests read it.
         _installIssuerFallback(IClaimIssuer.getClaimStatus.selector);
     }
@@ -62,6 +60,13 @@ contract SigningKeyRevocationTest is OnchainIDSetup {
         address validator = address(onchainidSetup.signatureValidator);
         vm.prank(claimIssuerOwner);
         claimIssuer.installModule(MODULE_TYPE_FALLBACK, validator, abi.encodePacked(selector));
+    }
+
+    /// @dev Leaves the issuer as one created before its bundle routed `selector`.
+    function _uninstallIssuerFallback(bytes4 selector) internal {
+        address validator = address(onchainidSetup.signatureValidator);
+        vm.prank(claimIssuerOwner);
+        claimIssuer.uninstallModule(MODULE_TYPE_FALLBACK, validator, abi.encodePacked(selector));
     }
 
     function _addIssuerKey(address key, uint256 purpose) internal {
@@ -453,14 +458,28 @@ contract SigningKeyRevocationTest is OnchainIDSetup {
     }
 
     function test_revokeSigningKey_RevertWhen_TheIssuerHasNotInstalledTheSelector() public {
-        vm.prank(alice);
+        _uninstallIssuerFallback(IClaimIssuer.revokeSigningKey.selector);
+
+        vm.prank(claimIssuerOwner);
         vm.expectRevert(
             abi.encodeWithSelector(
-                AccountERC7579Upgradeable.ERC7579MissingFallbackHandler.selector,
-                ERC734Validator.revokeSigningKey.selector
+                AccountERC7579Upgradeable.ERC7579MissingFallbackHandler.selector, IClaimIssuer.revokeSigningKey.selector
             )
         );
-        ERC734Validator(address(aliceIdentity)).revokeSigningKey(oldSignerKeyHash, START_TIME);
+        IClaimIssuer(address(claimIssuer)).revokeSigningKey(oldSignerKeyHash, START_TIME);
+    }
+
+    /// @notice The migration of an issuer created before its bundle routed the selector.
+    function test_revokeSigningKey_RotatesTheKeyWhen_AnIssuerWithoutTheSelectorInstallsIt() public {
+        _uninstallIssuerFallback(IClaimIssuer.revokeSigningKey.selector);
+        Structs.ClaimData memory keptData = _claimData(START_TIME, 0, hex"01");
+        bytes memory keptSignature = _signWithOldSigner(address(bobIdentity), keptData);
+
+        _installIssuerFallback(IClaimIssuer.revokeSigningKey.selector);
+        _rotateOldSigner();
+
+        assertFalse(claimIssuer.keyHasPurpose(oldSignerKeyHash, KeyPurposes.CLAIM_SIGNER));
+        assertTrue(_isValid(address(bobIdentity), keptSignature, keptData));
     }
 
     /// @notice Moving `revokedAt` later is allowed on purpose: it corrects a date set too early, and

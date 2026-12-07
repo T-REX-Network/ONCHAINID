@@ -130,6 +130,19 @@ A signed claim stays valid until it expires or its issuer revokes it. A holder k
 - **Adding a claim can revoke the current one.** Anyone who can add a claim on the holder, including a CLAIM_ADDER key that cannot remove claims, can revoke the holder's current claim by writing an older, still-valid one from the same issuer over it. The issuer then has to sign a new one.
 - **Do not revoke the old claim after adding the new one.** It is already revoked, so `revokeClaim` reverts with `ClaimAlreadyRevoked`, which fails a batch that does both. Revoke first, or let the replacement revoke it.
 
+## Rotating a claim signing key
+
+`removeKey` stops a claim signing key and also invalidates every claim it signed, because a claim is valid only while its signer holds CLAIM_SIGNER. To retire a key and keep its claims, the issuer calls `revokeSigningKey(keyHash, revokedAt)` instead. It needs a MANAGEMENT key on the issuer.
+
+- **Rotation.** Add the new key as CLAIM_SIGNER and sign with it, then call `revokeSigningKey(oldKeyHash, revokedAt)` with the time the old key stopped signing. The old key loses CLAIM_SIGNER. Its claims dated strictly before `revokedAt` stay valid, whether stored on an identity or held off-chain, and nothing is signed again. A claim dated at `revokedAt` or later reads `NotIssued`.
+- **A claim's date is written by its signer.** Whoever holds a rotated key can sign a new claim dated before `revokedAt`, and it passes. Rotation is for a key the issuer still controls.
+- **Leaked key.** Call `revokeSigningKey(keyHash, 0)`. No claim of that key stays valid, the same outcome as `removeKey`, so the issuer signs the genuine ones again with another key. A key already rotated moves to 0 with a second call.
+- **`revokedAt` cannot be in the future**, and it is in seconds. A later call on a rotated key changes the date, earlier or later.
+- **Adding the key back as CLAIM_SIGNER or MANAGEMENT ends the revocation.** The key signs again, and a later `removeKey` drops all its claims.
+- **A MANAGEMENT key cannot be revoked directly**, since MANAGEMENT counts as CLAIM_SIGNER. Add CLAIM_SIGNER to it, remove MANAGEMENT, then revoke.
+- **Expiry and `revokeClaim` still apply** to the claims a rotated key keeps.
+- **The selector must be routed.** `revokeSigningKey` is served by `ERC734Validator` through the issuer's fallback, so the module bundle of each identity type that issues claims lists `IClaimIssuer.revokeSigningKey.selector`. An issuer created before that installs it once, from a MANAGEMENT key: `installModule(MODULE_TYPE_FALLBACK, <ERC734Validator proxy>, abi.encodePacked(IClaimIssuer.revokeSigningKey.selector))`. Until then the call reverts with `ERC7579MissingFallbackHandler` and nothing else changes for that issuer.
+
 ## Recovery module integration notes
 
 `RecoveryModule` adds social recovery to an identity. It is a thin wrapper around OpenZeppelin's `ERC7579SocialRecoveryExecutor`, pulled in from the `openzeppelin-accounts` repository via soldeer, pinned to the commit that closes OpenZeppelin's September 2026 audit of that module. All recovery logic lives upstream; the wrapper only turns the upstream `abstract` contract into a deployable one.
