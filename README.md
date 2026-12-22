@@ -89,6 +89,8 @@ This relies on the standard EVM `CREATE2` derivation `keccak256(0xff, sender, sa
 
 **Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address the factory computes from its own address, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
 
+**Keeping the factory address on a new chain.** The factory is an ERC-1967 proxy, and its constructor takes the implementation address and the `initialize` call, which contains the authority address. With `CREATE2`, the proxy's address depends on both. To get the same factory address on a new chain, use the same `CREATE2` deployer, salt and proxy bytecode, and pass the implementation and authority addresses used in the first deployment, even if the factory was upgraded since. Both contracts must exist at those addresses on the new chain. Upgrade the factory to the current implementation afterwards.
+
 The factory offers two entry points:
 
 - **`createIdentity`** — the caller deploys an identity for themselves and is linked as the first wallet.

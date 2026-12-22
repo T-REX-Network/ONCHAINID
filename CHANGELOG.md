@@ -59,6 +59,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - README: ERC-1271 on identities stays plain ERC-1271 (the key signs the app's hash as is, and needs ACTION). A key shared with another account signs for both, so identities are not meant to hold assets. See "ERC-1271 signatures".
 - README: `upgradeBeacon` belongs to the delayed `UPGRADER` role too, and the grant and target admin delays that protect the role only apply 5 days after they are set.
 - README: a change of `IKeyRegistry` takes three steps in a fixed order, so that no identity and no factory calls a function the registry no longer has.
+- README: a new chain needs the original implementation and authority addresses to keep the factory address.
 
 ### Fixed
 
