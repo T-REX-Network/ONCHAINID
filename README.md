@@ -121,6 +121,15 @@ An identity answers ERC-1271 `isValidSignature` with plain ERC-1271: the signatu
 - **An identity that co-owns a multisig is not covered by "no assets".** When an identity is an owner of a Safe or another multisig account, its signature is a vote. A key shared with another owner, such as the key's own wallet or a second identity, makes one signature count for both, so one person can reach the threshold alone. Keep each signing key on one owner only, and check the owner set before deploying the account and before adding a key.
 - **Why not ERC-7739.** ERC-7739 would bind each signature to the identity, but it does not compose: a key that is itself a smart wallet using ERC-7739 could not produce a readable signature for the identity. Plain ERC-1271 works with every app.
 
+## Post-quantum (ML-DSA) claim signing keys
+
+A claim signature can take up to 8,192 bytes, which fits every ML-DSA parameter set. The signer data of a key is capped at 1,024 bytes, and an ML-DSA public key takes 1,312 to 2,592 bytes, so the public key itself cannot be registered as a key. Register a short signer instead:
+
+- **A verifier and a commitment to the public key.** The signer data is `verifier (20 bytes) || keccak256(publicKey) (32 bytes)`, 52 bytes in total. The verifier is an ERC-7913 contract that knows the public key behind the commitment, for example because it is stored on-chain or sent inside the signature. A public key sent inside the signature counts toward the 8,192 bytes.
+- **An ERC-1271 contract.** The signer data is the 20-byte address of a contract that holds the public key and checks the signature in `isValidSignature`.
+
+This repository does not ship an ML-DSA verifier.
+
 ## Replacing and revoking claims
 
 A signed claim stays valid until it expires or its issuer revokes it. A holder keeps one claim per issuer and topic.
