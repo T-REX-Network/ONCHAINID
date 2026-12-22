@@ -1051,6 +1051,8 @@ contract ERC734Validator is
     ///         is accepted when the target granted the calling issuer identity a CLAIM_SIGNER or
     ///         CLAIM_ADDER key, or when the issuer passes the trusted-issuer gate (factory
     ///         CLAIM_ISSUER type record plus reputation threshold) — no per-target grant needed.
+    /// @dev Only through the proxy. A direct call to an implementation would reach the target from
+    ///      the implementation's address, which {_addKey} does not refuse as a key.
     function addClaimTo(
         uint256 _topic,
         uint256 _scheme,
@@ -1058,7 +1060,7 @@ contract ERC734Validator is
         Structs.ClaimData calldata _data,
         string calldata _uri,
         IIdentity _identity
-    ) external {
+    ) external onlyProxy {
         address account = msg.sender;
         address caller = _claimCaller();
         _requireManagement(account, caller);
@@ -1089,7 +1091,8 @@ contract ERC734Validator is
     /// @notice Remove this issuer's claim on `_topic` from the target identity via its
     ///         `removeClaim`. Accepted when the target granted the issuer identity a
     ///         CLAIM_SIGNER key, or when the issuer passes the trusted-issuer gate.
-    function removeClaimFrom(uint256 _topic, IIdentity _identity) external {
+    /// @dev Only through the proxy, for the same reason as {addClaimTo}.
+    function removeClaimFrom(uint256 _topic, IIdentity _identity) external onlyProxy {
         address account = msg.sender;
         address caller = _claimCaller();
         _requireManagement(account, caller);
