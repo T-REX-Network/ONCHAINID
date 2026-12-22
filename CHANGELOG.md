@@ -58,6 +58,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - README: bundlers that enforce ERC-7562 need the identity to be staked with the EntryPoint, the first stake is sent directly or through a bundler that does not enforce ERC-7562, and passkey keys need the P-256 precompile at `0x100` (RIP-7212 on rollups, EIP-7951 on L1). See "Sending user operations (ERC-4337)".
 - README: ERC-1271 on identities stays plain ERC-1271 (the key signs the app's hash as is, and needs ACTION). A key shared with another account signs for both, so identities are not meant to hold assets. See "ERC-1271 signatures".
 - README: `upgradeBeacon` belongs to the delayed `UPGRADER` role too, and the grant and target admin delays that protect the role only apply 5 days after they are set.
+- README: a change of `IKeyRegistry` takes three steps in a fixed order, so that no identity and no factory calls a function the registry no longer has.
 
 ### Fixed
 

@@ -237,6 +237,9 @@ contract ERC734Validator is
     /// @dev Live identities keep calling the functions their implementation was built against,
     ///      so a new registry must still answer {IKeyRegistry}. The factory checks the other
     ///      direction, a new identity implementation against this registry.
+    /// @dev The id checked is the one compiled into the running registry, not the one the current
+    ///      identity implementation needs. When an upgrade changes {IKeyRegistry}, follow the
+    ///      order in the README, "Upgrading the factory, the key registry and the reputation registry".
     function _authorizeUpgrade(address newImplementation) internal override restricted {
         bytes4 requiredInterface = type(IKeyRegistry).interfaceId;
         require(
