@@ -55,6 +55,7 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 - `openzeppelin-accounts` is pinned to the commit that closes OpenZeppelin's audit of `ERC7579SocialRecoveryExecutor`. Recovery signatures now also commit to the module address, so a guardian bundle is bound to one identity and one module deployment.
 - README: bundlers that enforce ERC-7562 need the identity to be staked with the EntryPoint, the first stake is sent directly or through a bundler that does not enforce ERC-7562, and passkey keys need the P-256 precompile at `0x100` (RIP-7212 on rollups, EIP-7951 on L1). See "Sending user operations (ERC-4337)".
 - README: ERC-1271 on identities stays plain ERC-1271 (the key signs the app's hash as is, and needs ACTION). A key shared with another account signs for both, so identities are not meant to hold assets. See "ERC-1271 signatures".
+- README: `upgradeBeacon` belongs to the delayed `UPGRADER` role too, and the grant and target admin delays that protect the role only apply 5 days after they are set.
 
 ### Fixed
 
