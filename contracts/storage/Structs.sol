@@ -45,7 +45,7 @@ library Structs {
         /// @dev ERC-7913 signer bytes used for on-chain signature verification.
         ///      Capped at {MAX_SIGNER_DATA_LENGTH} (fits a 20-byte verifier + RSA-4096 key). An
         ///      ML-DSA public key does not fit: register a short signer instead, see the README,
-        ///      "Post-quantum (ML-DSA) claim signing keys".
+        ///      "Post-quantum claim signing keys".
         bytes signerData;
         /// @dev Non-cryptographic metadata for dapps (e.g. WebAuthn credentialId). Empty for ECDSA keys.
         ///      Capped at {MAX_CLIENT_DATA_LENGTH} (WebAuthn credentialIds are spec-capped at 1023 bytes).
