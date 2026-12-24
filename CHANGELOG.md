@@ -49,12 +49,17 @@ Fixes from OpenZeppelin's diff audit and its follow-up findings, plus trusted cl
 ### Changed
 
 - `IdentityFactory`, `ERC734Validator` and `ReputationRegistry` are upgradeable. Each is deployed behind an ERC-1967 proxy, initialized in the same transaction, and upgraded through UUPS (`upgradeToAndCall`), gated by the AccessManager. Their state stays in its ERC-7201 namespaces; the immutables they held (the factory's beacon, the validator's factory and reputation registry, the registry's factory) are now read from that storage or, for the beacon, computed from the proxy address. Identity addresses, the beacon address and the factory's EIP-712 domain all derive from the proxy address, so an upgrade changes none of them. The validator refuses an upgrade to an implementation that does not support `IKeyRegistry`, the interface live identities call.
+- `addClaimTo` and `removeClaimFrom` on `ERC734Validator` only run through the proxy. A direct call to an implementation reverts with `UUPSUnauthorizedCallContext`.
+- A stored claim signature can take up to 8,192 bytes instead of 2,048, so post-quantum signatures fit (SPHINCS-, SLH-DSA-128s, ML-DSA). See the README, "Post-quantum claim signing keys", for what to register as the key.
 - Adding a claim that replaces a different claim from the same issuer and topic revokes the replaced claim on the issuer's set, as removing it already did, so the holder cannot put it back. An issuer that revokes the old claim after adding its replacement now gets `ClaimAlreadyRevoked`; revoke first, or skip the explicit revocation.
 - `Identity.initialize` only runs during deployment. An EOA can no longer use the implementation as an EIP-7702 delegate, and a proxy deployed without init data can no longer be initialized later.
 - Batches are decoded in memory and each call is authorized right before it runs, so a malformed batch pointer cannot hide a call's target, and a module deployed earlier in a batch is seen as one by a later call. Only the SINGLE and BATCH call types run.
 - `openzeppelin-accounts` is pinned to the commit that closes OpenZeppelin's audit of `ERC7579SocialRecoveryExecutor`. Recovery signatures now also commit to the module address, so a guardian bundle is bound to one identity and one module deployment.
 - README: bundlers that enforce ERC-7562 need the identity to be staked with the EntryPoint, the first stake is sent directly or through a bundler that does not enforce ERC-7562, and passkey keys need the P-256 precompile at `0x100` (RIP-7212 on rollups, EIP-7951 on L1). See "Sending user operations (ERC-4337)".
 - README: ERC-1271 on identities stays plain ERC-1271 (the key signs the app's hash as is, and needs ACTION). A key shared with another account signs for both, so identities are not meant to hold assets. See "ERC-1271 signatures".
+- README: `upgradeBeacon` belongs to the delayed `UPGRADER` role too, and the grant and target admin delays that protect the role only apply 5 days after they are set.
+- README: a change of `IKeyRegistry` takes three steps in a fixed order, so that no identity and no factory calls a function the registry no longer has.
+- README: a new chain needs the original implementation and authority addresses to keep the factory address.
 
 ### Fixed
 

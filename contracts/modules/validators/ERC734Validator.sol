@@ -237,6 +237,9 @@ contract ERC734Validator is
     /// @dev Live identities keep calling the functions their implementation was built against,
     ///      so a new registry must still answer {IKeyRegistry}. The factory checks the other
     ///      direction, a new identity implementation against this registry.
+    /// @dev The id checked is the one compiled into the running registry, not the one the current
+    ///      identity implementation needs. When an upgrade changes {IKeyRegistry}, follow the
+    ///      order in the README, "Upgrading the factory, the key registry and the reputation registry".
     function _authorizeUpgrade(address newImplementation) internal override restricted {
         bytes4 requiredInterface = type(IKeyRegistry).interfaceId;
         require(
@@ -793,10 +796,11 @@ contract ERC734Validator is
         // closed: `execute(module, ...)` is blocked by the account's module-target guard
         // (Errors.ModuleTargetBlocked in SmartAccount), a direct call to the module with a
         // forged calldata tail only reaches the caller's own registry entry (msg.sender selects
-        // the registry), and every other outbound call this module makes is a staticcall. As a
-        // last line of defense, {_addKey} rejects the module's own address as a grantee. The
-        // only other state-changing outbound call, {removeClaimFrom}, calls removeClaim, not
-        // this. A new one added to this module must revisit this rebind.
+        // the registry), and the module's other outbound calls never reach addClaim. As a last
+        // line of defense, {_addKey} rejects the module's own address as a grantee. The other
+        // state-changing outbound calls are {removeClaimFrom}, which calls removeClaim, and the
+        // two an upgrade can make: `consumeScheduledOp` on the authority, and the delegatecall
+        // to the new implementation. A new one added to this module must revisit this rebind.
         bool calledThroughAddClaimTo = caller == address(this);
         if (calledThroughAddClaimTo) {
             caller = _issuer;
@@ -1051,6 +1055,8 @@ contract ERC734Validator is
     ///         is accepted when the target granted the calling issuer identity a CLAIM_SIGNER or
     ///         CLAIM_ADDER key, or when the issuer passes the trusted-issuer gate (factory
     ///         CLAIM_ISSUER type record plus reputation threshold) — no per-target grant needed.
+    /// @dev Only through the proxy. A direct call to an implementation would reach the target from
+    ///      the implementation's address, which {_addKey} does not refuse as a key.
     function addClaimTo(
         uint256 _topic,
         uint256 _scheme,
@@ -1058,7 +1064,7 @@ contract ERC734Validator is
         Structs.ClaimData calldata _data,
         string calldata _uri,
         IIdentity _identity
-    ) external {
+    ) external onlyProxy {
         address account = msg.sender;
         address caller = _claimCaller();
         _requireManagement(account, caller);
@@ -1080,8 +1086,9 @@ contract ERC734Validator is
         // This call lands back in {addClaim} on the target, with this module as the ERC-2771
         // caller. addClaim detects that and checks the target's claim keys against `account`,
         // passed here as the issuer. This and {removeClaimFrom} must stay the module's only
-        // state-changing external calls; the issuer rebinding in addClaim and removeClaim
-        // depends on it.
+        // state-changing external calls outside an upgrade; the issuer rebinding in addClaim and
+        // removeClaim depends on it. An upgrade can make two more: `consumeScheduledOp` on the
+        // authority, and the delegatecall to the new implementation.
         _identity.addClaim(_topic, _scheme, account, _signature, _data, _uri);
         emit ClaimAddedTo(address(_identity), _topic, _signature, _data, caller);
     }
@@ -1089,7 +1096,8 @@ contract ERC734Validator is
     /// @notice Remove this issuer's claim on `_topic` from the target identity via its
     ///         `removeClaim`. Accepted when the target granted the issuer identity a
     ///         CLAIM_SIGNER key, or when the issuer passes the trusted-issuer gate.
-    function removeClaimFrom(uint256 _topic, IIdentity _identity) external {
+    /// @dev Only through the proxy, for the same reason as {addClaimTo}.
+    function removeClaimFrom(uint256 _topic, IIdentity _identity) external onlyProxy {
         address account = msg.sender;
         address caller = _claimCaller();
         _requireManagement(account, caller);

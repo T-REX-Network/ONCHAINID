@@ -89,6 +89,8 @@ This relies on the standard EVM `CREATE2` derivation `keccak256(0xff, sender, sa
 
 **Supported chains:** the stack targets chains that follow the canonical `CREATE2` derivation. The factory enforces this at setup: `initializeBeacon` compares the address `CREATE3` actually deployed the beacon to against the address the factory computes from its own address, and reverts with `BeaconAddressMismatch` if they differ. On a divergent chain (zkSync Era and similar) initialization therefore fails atomically instead of leaving a factory whose beacon lives at an address it can never reach.
 
+**Keeping the factory address on a new chain.** The factory is an ERC-1967 proxy, and its constructor takes the implementation address and the `initialize` call, which contains the authority address. With `CREATE2`, the proxy's address depends on both. To get the same factory address on a new chain, use the same `CREATE2` deployer, salt and proxy bytecode, and pass the implementation and authority addresses used in the first deployment, even if the factory was upgraded since. Both contracts must exist at those addresses on the new chain. Upgrade the factory to the current implementation afterwards.
+
 The factory offers two entry points:
 
 - **`createIdentity`** — the caller deploys an identity for themselves and is linked as the first wallet.
@@ -110,7 +112,13 @@ The same holds for a factory without `isGateway`. The implementation asks the fa
 
 `IdentityFactory`, `ERC734Validator` and `ReputationRegistry` are each deployed behind an ERC-1967 proxy and upgraded through UUPS (`upgradeToAndCall`), gated by the AccessManager. Their state lives in ERC-7201 namespaces, so an upgrade keeps it. Identity and beacon addresses derive from the factory's proxy address, and the factory's EIP-712 domain names the proxy, so an upgrade moves no identity and invalidates no wallet link signature. Each proxy runs `initialize` from its constructor: `initialize` refuses to run once the proxy has code, so a proxy deployed without init data stays uninitialized for good instead of going to the first caller. The implementations lock their own initializers. The validator refuses a new implementation that does not support `IKeyRegistry`, the interface live identities call on it.
 
-**The upgrade role holds every identity.** Whoever can upgrade the validator can rewrite every identity's keys and claims, and whoever can upgrade the factory can rewrite every wallet link. Restrict `upgradeToAndCall` on the three proxies to a dedicated `UPGRADER` role with `setTargetFunctionRole`, and grant it with an execution delay, so an upgrade is scheduled in the AccessManager and can be seen and cancelled before it runs. The delay only holds if the admin cannot skip it: give `UPGRADER` a grant delay (`setGrantDelay`), otherwise the admin can grant itself the role with no execution delay, and give each of the three proxies a target admin delay (`setTargetAdminDelay`), otherwise the admin can map `upgradeToAndCall` back to its own role or move the proxy to another authority at once. If no role is set, `upgradeToAndCall` falls to the AccessManager's admin role, with no delay.
+**Changing `IKeyRegistry` takes three steps, in this order.** The validator checks the interface id compiled into its running implementation, not the one the current identity implementation needs. So once a validator that supports both the old and the new interface is live, nothing stops the next one from dropping the old functions, and every call to them from the identities or the factory would revert.
+
+1. Upgrade the validator to an implementation that supports both the old and the new interface.
+2. Upgrade the identities with `upgradeBeacon` and the factory with `upgradeToAndCall`, both to the new interface. The factory calls the registry too, each time it creates an identity.
+3. Only then, upgrade the validator to an implementation without the old functions.
+
+**The upgrade role holds every identity.** Whoever can upgrade the validator can rewrite every identity's keys and claims, whoever can upgrade the factory can rewrite every wallet link, and whoever can call `upgradeBeacon` on the factory can replace the code of every identity. Restrict `upgradeToAndCall` on the three proxies and `upgradeBeacon` on the factory to a dedicated `UPGRADER` role with `setTargetFunctionRole`, and grant it with an execution delay, so an upgrade is scheduled in the AccessManager and can be seen and cancelled before it runs. The delay only holds if the admin cannot skip it: give `UPGRADER` a grant delay (`setGrantDelay`), otherwise the admin can grant itself the role with no execution delay, and give each of the three proxies a target admin delay (`setTargetAdminDelay`), otherwise the admin can map these functions back to its own role or move the proxy to another authority at once. The AccessManager applies both of these delays only 5 days after they are set, so set them at least that long before you rely on them. A function with no role set falls to the AccessManager's admin role, which has no delay by default.
 
 ## ERC-1271 signatures
 
@@ -120,6 +128,19 @@ An identity answers ERC-1271 `isValidSignature` with plain ERC-1271: the signatu
 - **Identities are not meant to hold assets.** An identity holds keys and claims. Keep tokens and approvals in the wallets, not on the identity, and do not give an identity Permit2 approvals.
 - **An identity that co-owns a multisig is not covered by "no assets".** When an identity is an owner of a Safe or another multisig account, its signature is a vote. A key shared with another owner, such as the key's own wallet or a second identity, makes one signature count for both, so one person can reach the threshold alone. Keep each signing key on one owner only, and check the owner set before deploying the account and before adding a key.
 - **Why not ERC-7739.** ERC-7739 would bind each signature to the identity, but it does not compose: a key that is itself a smart wallet using ERC-7739 could not produce a readable signature for the identity. Plain ERC-1271 works with every app.
+
+## Post-quantum claim signing keys
+
+A claim signature can take up to 8,192 bytes, and the signer data of a key up to 1,024 bytes. What to register as the key depends on the size of the scheme's public key.
+
+**Hash-based schemes (SPHINCS-, SLH-DSA): register the public key itself.** It takes 32 to 64 bytes, so the signer data is `verifier (20 bytes) || publicKey`, where the verifier is an ERC-7913 contract. SPHINCS- signatures (3,704 to 6,512 bytes) fit under the limit. Among the standard SLH-DSA parameter sets, only the 128s ones do (7,856 bytes): the others start at 16,224 bytes.
+
+**ML-DSA: register a short signer.** Every ML-DSA signature fits under the limit, but the public key takes 1,312 to 2,592 bytes and cannot be registered itself. Use one of these instead:
+
+- **A verifier and a commitment to the public key.** The signer data is `verifier (20 bytes) || keccak256(publicKey) (32 bytes)`, 52 bytes in total. The verifier is an ERC-7913 contract that knows the public key behind the commitment, for example because it is stored on-chain or sent inside the signature. A public key sent inside the signature counts toward the 8,192 bytes.
+- **An ERC-1271 contract.** The signer data is the 20-byte address of a contract that holds the public key and checks the signature in `isValidSignature`.
+
+This repository does not ship a post-quantum verifier.
 
 ## Replacing and revoking claims
 

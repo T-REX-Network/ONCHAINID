@@ -4,6 +4,8 @@ pragma solidity ^0.8.27;
 import { ClaimSignerHelper } from "../helpers/ClaimSignerHelper.sol";
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
 import { Constants } from "../utils/Constants.sol";
+import { ERC1967Utils } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import { UUPSUpgradeable } from "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
 import { IClaimIssuer } from "contracts/interface/IClaimIssuer.sol";
 import { IIdentity } from "contracts/interface/IIdentity.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
@@ -179,6 +181,57 @@ contract ClaimToTest is OnchainIDSetup {
         vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
         IClaimIssuer(address(claimIssuer))
             .addClaimTo(TOPIC, 1, signature, data, "uri", IIdentity(address(aliceIdentity)));
+    }
+
+    /// @notice The module refuses its proxy address as a key, but not its implementation address.
+    ///         If an identity grants that address a claim key by mistake, a direct call to the
+    ///         implementation must still not write a claim.
+    function test_addClaimTo_reverts_whenCalledOnTheImplementation() public {
+        address implementation = _seedIssuerOnTheImplementation();
+        _grantOnAlice(implementation, KeyPurposes.CLAIM_SIGNER);
+        (bytes memory signature, Structs.ClaimData memory data) = _buildIssuerClaim(address(aliceIdentity));
+        bytes memory addClaimToCall = abi.encodeCall(
+            ERC734Validator.addClaimTo, (TOPIC, 1, signature, data, "uri", IIdentity(address(aliceIdentity)))
+        );
+
+        vm.prank(address(claimIssuer));
+        (bool success, bytes memory revertData) =
+            implementation.call(abi.encodePacked(addClaimToCall, claimIssuerOwner));
+
+        assertFalse(success, "the implementation refuses the call");
+        assertEq(revertData, abi.encodeWithSelector(UUPSUpgradeable.UUPSUnauthorizedCallContext.selector));
+        bytes32 claimId = ClaimSignerHelper.computeClaimId(address(claimIssuer), TOPIC);
+        (uint256 storedTopic,,,,,) = IIdentity(address(aliceIdentity)).getClaim(claimId);
+        assertEq(storedTopic, 0, "no claim is written");
+    }
+
+    /// @notice Same as above for removals: alice's stored claim must survive a direct call.
+    function test_removeClaimFrom_reverts_whenCalledOnTheImplementation() public {
+        address implementation = _seedIssuerOnTheImplementation();
+        _grantOnAlice(implementation, KeyPurposes.CLAIM_SIGNER);
+        bytes memory removeClaimFromCall = abi.encodeCall(
+            ERC734Validator.removeClaimFrom, (Constants.CLAIM_TOPIC_666, IIdentity(address(aliceIdentity)))
+        );
+
+        vm.prank(address(claimIssuer));
+        (bool success, bytes memory revertData) =
+            implementation.call(abi.encodePacked(removeClaimFromCall, claimIssuerOwner));
+
+        assertFalse(success, "the implementation refuses the call");
+        assertEq(revertData, abi.encodeWithSelector(UUPSUpgradeable.UUPSUnauthorizedCallContext.selector));
+        bytes32 claimId = ClaimSignerHelper.computeClaimId(address(claimIssuer), Constants.CLAIM_TOPIC_666);
+        (uint256 storedTopic,,,,,) = IIdentity(address(aliceIdentity)).getClaim(claimId);
+        assertEq(storedTopic, Constants.CLAIM_TOPIC_666, "the claim is still stored");
+    }
+
+    /// @dev Any contract can register a MANAGEMENT key for itself in the implementation's own
+    ///      storage. Done here for the issuer, so only the proxy check can stop the calls above.
+    function _seedIssuerOnTheImplementation() internal returns (address implementation) {
+        address validatorProxy = address(onchainidSetup.signatureValidator);
+        implementation = address(uint160(uint256(vm.load(validatorProxy, ERC1967Utils.IMPLEMENTATION_SLOT))));
+
+        vm.prank(address(claimIssuer));
+        ERC734Validator(implementation).onInstall(abi.encodePacked(claimIssuerOwner));
     }
 
 }
