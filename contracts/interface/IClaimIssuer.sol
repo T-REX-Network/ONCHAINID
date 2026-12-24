@@ -61,6 +61,12 @@ interface IClaimIssuer is IIdentity {
     event ClaimRemovedFrom(address indexed identity, uint256 topic, address caller);
 
     /**
+     * @dev Emitted when {revokeSigningKey} revokes a key of issuer `account`: from now on, the
+     *      claims that key signed are valid only when dated strictly before `revokedAt`.
+     */
+    event SigningKeyRevoked(address indexed account, bytes32 indexed keyHash, uint64 revokedAt, address caller);
+
+    /**
      * @dev Mark a claim from this issuer as spent. The claim does not need to be signed or added
      *      yet. Canonical revocation entry point. The claim's EIP-712 struct hash, which revocations
      *      are keyed on, is computed from the claim itself, so a caller cannot pass the digest by
@@ -70,6 +76,15 @@ interface IClaimIssuer is IIdentity {
      * @param _data the claim's data, as signed.
      */
     function revokeClaim(address _subject, uint256 _topic, Structs.ClaimData calldata _data) external;
+
+    /**
+     * @dev Retire a claim signing key of this issuer but keep the claims it signed that are dated
+     *      strictly before `_revokedAt`. Needs a MANAGEMENT key on this issuer. A claim's date is
+     *      written by its signer, so pass 0 for a key that may have leaked: it keeps no claim.
+     * @param _keyHash the key to retire. It must hold CLAIM_SIGNER and not MANAGEMENT.
+     * @param _revokedAt the time the issuer stopped signing with the key, not in the future.
+     */
+    function revokeSigningKey(bytes32 _keyHash, uint64 _revokedAt) external;
 
     /**
      * @dev Returns true if the claim has been marked spent (revoked or removed). Like {revokeClaim},

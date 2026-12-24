@@ -629,6 +629,13 @@ contract EASClaimIssuerTest is OnchainIDSetup {
         adapter.revokeClaim(address(aliceIdentity), 1, anyClaimData);
     }
 
+    function test_revokeSigningKey_reverts() public {
+        bytes32 anyKeyHash = keccak256("anyKey");
+        uint64 anyTime = 0;
+        vm.expectRevert(Errors.EASNotSupported.selector);
+        adapter.revokeSigningKey(anyKeyHash, anyTime);
+    }
+
     /// @notice `isClaimRevoked` answers `false` instead of reverting, so a caller that checks
     ///         revocation before validity does not abort on a stateless issuer. Even for an
     ///         attestation revoked on EAS it stays `false`: revocation surfaces through
