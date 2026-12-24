@@ -2,6 +2,7 @@
 pragma solidity ^0.8.27;
 
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
+import { IEntryPointStake } from "@openzeppelin/contracts/interfaces/IERC4337.sol";
 import {
     MODULE_TYPE_EXECUTOR,
     MODULE_TYPE_FALLBACK,
@@ -25,10 +26,11 @@ import { Structs } from "contracts/storage/Structs.sol";
 ///         surfaces decide whether a queued call may run, and all three must treat management-grade
 ///         targets as such: the user-op validator (ERC734Validator._targetAllowed), auto-approval
 ///         (_canAutoApprove), and {approve}. Management-grade targets are the account itself, its
-///         factory (wallet-binding calls), and the key registry (addKey/removeKey rewrite the
-///         account's own key set). Before the fix, `approve` and `_canAutoApprove` authorized every
-///         non-self external target with ACTION, so an ACTION key could push a queued `revokeAccount`
-///         (terminal) or an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
+///         factory (wallet-binding calls), the key registry (addKey/removeKey rewrite the
+///         account's own key set), and the EntryPoint (the account's deposit and stake).
+///         Before the fix, `approve` and `_canAutoApprove` authorized every non-self external
+///         target with ACTION, so an ACTION key could push a queued `revokeAccount` (terminal) or
+///         an `addKey(MANAGEMENT)` on the registry, dispatched under the module's key.
 contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
 
     /// @dev alice's own management wallet, ERC-7913 EVM envelope, as linked by `createIdentityFor`.
@@ -105,11 +107,38 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
     }
 
     /// @notice The enshrined key registry is management-grade. Its address is known to the account
-    ///         even when the registry is not installed as an executor, so the own-module block
+    ///         even when the registry is not installed as an executor, so the module-target block
     ///         cannot be relied on; the classification must cover it directly.
     function test_isManagementTarget_coversRegistry() public view {
         address registry = aliceIdentity.registryModule();
         assertTrue(aliceIdentity.isManagementTarget(registry), "registry must be management-grade");
+    }
+
+    /// @notice The EntryPoint keeps the account's deposit and stake, so it is
+    ///         management-grade like the factory and the registry.
+    function test_isManagementTarget_coversEntryPoint() public view {
+        address entryPoint = address(aliceIdentity.entryPoint());
+        assertTrue(aliceIdentity.isManagementTarget(entryPoint), "EntryPoint must be management-grade");
+    }
+
+    /// @notice An ACTION key cannot withdraw the identity's EntryPoint deposit through the queue:
+    ///         auto-approval refuses it, and an ACTION approver is rejected.
+    function test_approve_entryPointWithdraw_rejectedForActionKey() public {
+        address entryPoint = address(aliceIdentity.entryPoint());
+        address payable attacker = payable(makeAddr("depositAttacker"));
+        bytes memory call = abi.encodeCall(IEntryPointStake.withdrawTo, (attacker, 1 ether));
+
+        // david is ACTION: on an ordinary external target this would run at once.
+        vm.prank(david);
+        uint256 id = IKeyExecutor(address(aliceIdentity)).execute(entryPoint, 0, call);
+
+        KeyApprovalModule.Execution memory queued =
+            onchainidSetup.keyApprovalModule.getExecutionData(address(aliceIdentity), id);
+        assertFalse(queued.executed, "an EntryPoint call must not auto-run for an ACTION key");
+
+        vm.prank(david);
+        vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
+        IKeyExecutor(address(aliceIdentity)).approve(id, true);
     }
 
     /// @notice An ACTION key cannot escalate through the queue by calling `addKey(MANAGEMENT)` on
@@ -152,7 +181,7 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
     /// @dev Module list that reproduces the finding's deployment: KeyApprovalModule as an executor
     ///      (holding MANAGEMENT) plus the registry as a validator and ERC-734 getter fallback, but
     ///      WITHOUT the registry installed as an executor. That missing entry is the only thing that
-    ///      made SmartAccount._authorizeCall's own-module block catch a registry-targeted call, so
+    ///      made SmartAccount._authorizeCall's module-target block catch a registry-targeted call, so
     ///      this set removes the accidental protection and leaves only the KeyApprovalModule gate.
     function _modulesWithoutRegistryExecutor() internal view returns (Structs.ModuleInstall[] memory installs) {
         address kam = address(onchainidSetup.keyApprovalModule);
@@ -198,7 +227,7 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
     }
 
     /// @notice The finding's exact scenario: with the registry NOT installed as an executor (so the
-    ///         own-module block does not fire for it), an ACTION key still cannot escalate through
+    ///         module-target block does not fire for it), an ACTION key still cannot escalate through
     ///         the queue. The fix lives in the KeyApprovalModule gate, not in the accidental block.
     function test_approve_registryAddKey_blockedEvenWithoutOwnModuleProtection() public {
         (address owner,) = makeAddrAndKey("vulnOwner");
@@ -244,7 +273,7 @@ contract KeyApprovalModuleFactoryGuardTest is OnchainIDSetup {
         KeyApprovalModule.Execution memory queued = onchainidSetup.keyApprovalModule.getExecutionData(idAddr, execId);
         assertFalse(queued.executed, "registry call must not auto-run for an ACTION key");
 
-        // And the ACTION approver is rejected by the module gate, not the own-module block.
+        // And the ACTION approver is rejected by the module gate, not the module-target block.
         vm.prank(attacker);
         vm.expectRevert(Errors.SenderDoesNotHaveManagementKey.selector);
         IKeyExecutor(idAddr).approve(execId, true);

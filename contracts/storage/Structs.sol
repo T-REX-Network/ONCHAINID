@@ -43,7 +43,9 @@ library Structs {
         uint256 keyType;
         bytes32 key;
         /// @dev ERC-7913 signer bytes used for on-chain signature verification.
-        ///      Capped at {MAX_SIGNER_DATA_LENGTH} (fits a 20-byte verifier + RSA-4096 key).
+        ///      Capped at {MAX_SIGNER_DATA_LENGTH} (fits a 20-byte verifier + RSA-4096 key). An
+        ///      ML-DSA public key does not fit: register a short signer instead, see the README,
+        ///      "Post-quantum claim signing keys".
         bytes signerData;
         /// @dev Non-cryptographic metadata for dapps (e.g. WebAuthn credentialId). Empty for ECDSA keys.
         ///      Capped at {MAX_CLIENT_DATA_LENGTH} (WebAuthn credentialIds are spec-capped at 1023 bytes).
@@ -132,7 +134,7 @@ library Structs {
 
     /// @dev Caps on the dynamic fields of {Claim} and {ClaimData}, enforced when a claim is
     ///      added. They keep every claim small enough to remove in one block.
-    uint256 internal constant MAX_CLAIM_SIGNATURE_LENGTH = 2048;
+    uint256 internal constant MAX_CLAIM_SIGNATURE_LENGTH = 8192;
     uint256 internal constant MAX_CLAIM_PAYLOAD_LENGTH = 2048;
     uint256 internal constant MAX_CLAIM_URI_LENGTH = 2048;
 

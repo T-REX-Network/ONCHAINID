@@ -7,6 +7,7 @@ import {
     MODULE_TYPE_FALLBACK,
     MODULE_TYPE_VALIDATOR
 } from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { BeaconProxy } from "@openzeppelin/contracts/proxy/beacon/BeaconProxy.sol";
 import { UpgradeableBeacon } from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 import { Identity } from "contracts/Identity.sol";
@@ -58,9 +59,14 @@ library IdentityHelper {
         // its enshrined registry immutable) -> factory.initializeBeacon.
         setup.keyApprovalModule = new KeyApprovalModule();
         setup.accessManager = new AccessManager(managementKey);
-        setup.idFactory = new IdentityFactory(address(setup.accessManager));
-        setup.reputationRegistry = new ReputationRegistry(address(setup.accessManager), address(setup.idFactory));
-        setup.signatureValidator = new ERC734Validator(address(setup.idFactory), address(setup.reputationRegistry));
+        setup.idFactory = deployIdentityFactory(address(setup.accessManager));
+        setup.reputationRegistry = deployReputationRegistry(address(setup.accessManager), address(setup.idFactory));
+        // Mirrors the deploy script: factory claim issuers meet the threshold out of the box.
+        setup.reputationRegistry.setDefault(IdentityTypes.CLAIM_ISSUER, 50);
+        setup.reputationRegistry.setClaimAddThreshold(50);
+        setup.signatureValidator = deployERC734Validator(
+            address(setup.accessManager), address(setup.idFactory), address(setup.reputationRegistry)
+        );
         setup.identityImplementation = new Identity(address(setup.signatureValidator), address(setup.idFactory));
         // The factory deploys the beacon at its predetermined CREATE3 slot; its owner is
         // the AccessManager, so upgrades in tests route through `accessManager.execute`.
@@ -93,6 +99,34 @@ library IdentityHelper {
                 .setIdentityTypePolicy(types[i], singleBinding ? singleBindingRole : PUBLIC_ROLE, true, singleBinding);
             setup.idFactory.setIdentityTypeModules(types[i], standardModules);
         }
+    }
+
+    /// @notice Deploys an IdentityFactory implementation behind an ERC-1967 proxy, initialized
+    ///         with `authority`, as the deploy script does.
+    function deployIdentityFactory(address authority) internal returns (IdentityFactory) {
+        IdentityFactory implementation = new IdentityFactory();
+        bytes memory initCall = abi.encodeCall(IdentityFactory.initialize, (authority));
+        return IdentityFactory(address(new ERC1967Proxy(address(implementation), initCall)));
+    }
+
+    /// @notice Deploys a ReputationRegistry implementation behind an ERC-1967 proxy.
+    function deployReputationRegistry(address authority, address identityFactory)
+        internal
+        returns (ReputationRegistry)
+    {
+        ReputationRegistry implementation = new ReputationRegistry();
+        bytes memory initCall = abi.encodeCall(ReputationRegistry.initialize, (authority, identityFactory));
+        return ReputationRegistry(address(new ERC1967Proxy(address(implementation), initCall)));
+    }
+
+    /// @notice Deploys an ERC734Validator implementation behind an ERC-1967 proxy.
+    function deployERC734Validator(address authority, address identityFactory, address registry)
+        internal
+        returns (ERC734Validator)
+    {
+        ERC734Validator implementation = new ERC734Validator();
+        bytes memory initCall = abi.encodeCall(ERC734Validator.initialize, (authority, identityFactory, registry));
+        return ERC734Validator(address(new ERC1967Proxy(address(implementation), initCall)));
     }
 
     /// @notice Builds the full default-module install list: the merged ERC734Validator installed as
@@ -136,7 +170,7 @@ library IdentityHelper {
             initData: abi.encodePacked(IKeyExecutor.getCurrentNonce.selector),
             purpose: 0
         });
-        // ----- claim module (merged validator): 1 executor + 9 claim fallbacks -----
+        // ----- claim module (merged validator): 1 executor + 10 claim fallbacks -----
         installs[5] =
             Structs.ModuleInstall({ moduleType: MODULE_TYPE_EXECUTOR, module: claimsModule, initData: "", purpose: 0 });
         installs[6] = Structs.ModuleInstall({
@@ -178,13 +212,13 @@ library IdentityHelper {
         installs[12] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: claimsModule,
-            initData: abi.encodePacked(IClaimIssuer.revokeClaimByDigest.selector),
+            initData: abi.encodePacked(IClaimIssuer.revokeClaim.selector),
             purpose: 0
         });
         installs[13] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: claimsModule,
-            initData: abi.encodePacked(IClaimIssuer.isDigestRevoked.selector),
+            initData: abi.encodePacked(IClaimIssuer.isClaimRevoked.selector),
             purpose: 0
         });
         installs[14] = Structs.ModuleInstall({
@@ -193,11 +227,10 @@ library IdentityHelper {
             initData: abi.encodePacked(IClaimIssuer.addClaimTo.selector),
             purpose: 0
         });
-        // ----- trusted-issuer add path served by the merged module via fallback -----
         installs[15] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: claimsModule,
-            initData: abi.encodePacked(ERC734Validator.addClaimByTrustedIssuer.selector),
+            initData: abi.encodePacked(IClaimIssuer.removeClaimFrom.selector),
             purpose: 0
         });
     }
@@ -219,16 +252,16 @@ library IdentityHelper {
         returns (Identity identity, ERC734Validator signatureValidator)
     {
         // Minimal AccessManager + IdentityFactory + ReputationRegistry so the merged
-        // ERC734Validator constructor has real addresses to bind to. These identities
+        // ERC734Validator has real addresses to initialize with. These identities
         // do not exercise the trusted-issuer path, so the addresses can be local
-        // throwaways. They are real contracts so the constructor's zero-address checks pass.
+        // throwaways. They are real contracts so the initializer's zero-address checks pass.
         // The local factory never deploys proxies here (the proxy is deployed directly
         // below), so its beacon is left unset.
         AccessManager am = new AccessManager(initialManagementKey);
-        IdentityFactory localFactory = new IdentityFactory(address(am));
-        ReputationRegistry localRegistry = new ReputationRegistry(address(am), address(localFactory));
+        IdentityFactory localFactory = deployIdentityFactory(address(am));
+        ReputationRegistry localRegistry = deployReputationRegistry(address(am), address(localFactory));
 
-        signatureValidator = new ERC734Validator(address(localFactory), address(localRegistry));
+        signatureValidator = deployERC734Validator(address(am), address(localFactory), address(localRegistry));
         Identity impl = new Identity(address(signatureValidator), address(localFactory));
         UpgradeableBeacon b = new UpgradeableBeacon(address(impl), initialManagementKey);
         // The validator also holds the claim registry, so the claim fallbacks point at it too.
@@ -298,13 +331,13 @@ library IdentityHelper {
         modules[8] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: address(claimsModule),
-            initData: abi.encodePacked(IClaimIssuer.revokeClaimByDigest.selector),
+            initData: abi.encodePacked(IClaimIssuer.revokeClaim.selector),
             purpose: 0
         });
         modules[9] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: address(claimsModule),
-            initData: abi.encodePacked(IClaimIssuer.isDigestRevoked.selector),
+            initData: abi.encodePacked(IClaimIssuer.isClaimRevoked.selector),
             purpose: 0
         });
         modules[10] = Structs.ModuleInstall({
@@ -341,10 +374,9 @@ library IdentityHelper {
         modules[15] = Structs.ModuleInstall({
             moduleType: MODULE_TYPE_FALLBACK,
             module: address(claimsModule),
-            initData: abi.encodePacked(ERC734Validator.addClaimByTrustedIssuer.selector),
+            initData: abi.encodePacked(IClaimIssuer.removeClaimFrom.selector),
             purpose: 0
         });
-
         BeaconProxy proxy =
             new BeaconProxy(address(b), abi.encodeCall(Identity.initialize, (identityType, keys, modules)));
         identity = Identity(payable(address(proxy)));

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0
 pragma solidity ^0.8.27;
 
+import { IdentityHelper } from "../helpers/IdentityHelper.sol";
 import { OnchainIDSetup } from "../helpers/OnchainIDSetup.sol";
+import { ERC1967Proxy } from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import { Identity } from "contracts/Identity.sol";
 import { Errors } from "contracts/libraries/Errors.sol";
 import { IdentityTypes } from "contracts/libraries/IdentityTypes.sol";
@@ -31,7 +33,9 @@ contract ReputationRegistryTest is OnchainIDSetup {
         super.setUp();
         reputationManager = makeAddr("reputationManager");
 
-        registry = new ReputationRegistry(address(onchainidSetup.accessManager), address(onchainidSetup.idFactory));
+        registry = IdentityHelper.deployReputationRegistry(
+            address(onchainidSetup.accessManager), address(onchainidSetup.idFactory)
+        );
 
         // Restrict the three restricted setters to REPUTATION_MANAGER_ROLE and grant
         // the role to `reputationManager`.
@@ -46,19 +50,25 @@ contract ReputationRegistryTest is OnchainIDSetup {
         vm.stopPrank();
     }
 
-    // ============ Constructor ============
+    // ============ Initialize ============
 
-    function test_constructor_revertOnZeroAuthority() public {
+    function test_initialize_revertOnZeroAuthority() public {
+        ReputationRegistry implementation = new ReputationRegistry();
+        bytes memory initCall =
+            abi.encodeCall(ReputationRegistry.initialize, (address(0), address(onchainidSetup.idFactory)));
         vm.expectRevert(Errors.ZeroAddress.selector);
-        new ReputationRegistry(address(0), address(onchainidSetup.idFactory));
+        new ERC1967Proxy(address(implementation), initCall);
     }
 
-    function test_constructor_revertOnZeroFactory() public {
+    function test_initialize_revertOnZeroFactory() public {
+        ReputationRegistry implementation = new ReputationRegistry();
+        bytes memory initCall =
+            abi.encodeCall(ReputationRegistry.initialize, (address(onchainidSetup.accessManager), address(0)));
         vm.expectRevert(Errors.ZeroAddress.selector);
-        new ReputationRegistry(address(onchainidSetup.accessManager), address(0));
+        new ERC1967Proxy(address(implementation), initCall);
     }
 
-    function test_constructor_storesFactory() public view {
+    function test_initialize_storesFactory() public view {
         assertEq(address(registry.factory()), address(onchainidSetup.idFactory));
     }
 
@@ -73,7 +83,7 @@ contract ReputationRegistryTest is OnchainIDSetup {
     function test_setDefault_managerCanSet() public {
         vm.prank(reputationManager);
         vm.expectEmit(true, false, false, true, address(registry));
-        emit IReputationRegistry.DefaultSet(IdentityTypes.CLAIM_ISSUER, 0, HIGH_SCORE);
+        emit IReputationRegistry.DefaultSet(IdentityTypes.CLAIM_ISSUER, 0, HIGH_SCORE, reputationManager);
         registry.setDefault(IdentityTypes.CLAIM_ISSUER, HIGH_SCORE);
 
         assertEq(registry.defaultFor(IdentityTypes.CLAIM_ISSUER), HIGH_SCORE);
@@ -84,7 +94,7 @@ contract ReputationRegistryTest is OnchainIDSetup {
         registry.setDefault(IdentityTypes.CLAIM_ISSUER, HIGH_SCORE);
 
         vm.expectEmit(true, false, false, true, address(registry));
-        emit IReputationRegistry.DefaultSet(IdentityTypes.CLAIM_ISSUER, HIGH_SCORE, 99);
+        emit IReputationRegistry.DefaultSet(IdentityTypes.CLAIM_ISSUER, HIGH_SCORE, 99, reputationManager);
         registry.setDefault(IdentityTypes.CLAIM_ISSUER, 99);
         vm.stopPrank();
     }
@@ -97,10 +107,16 @@ contract ReputationRegistryTest is OnchainIDSetup {
         registry.setClaimAddThreshold(HIGH_SCORE);
     }
 
+    function test_setClaimAddThreshold_revertOnZero() public {
+        vm.prank(reputationManager);
+        vm.expectRevert(Errors.ZeroClaimAddThreshold.selector);
+        registry.setClaimAddThreshold(0);
+    }
+
     function test_setClaimAddThreshold_managerCanSet() public {
         vm.prank(reputationManager);
         vm.expectEmit(false, false, false, true, address(registry));
-        emit IReputationRegistry.ClaimAddThresholdSet(0, HIGH_SCORE);
+        emit IReputationRegistry.ClaimAddThresholdSet(0, HIGH_SCORE, reputationManager);
         registry.setClaimAddThreshold(HIGH_SCORE);
 
         assertEq(registry.claimAddThreshold(), HIGH_SCORE);
@@ -111,7 +127,7 @@ contract ReputationRegistryTest is OnchainIDSetup {
         registry.setClaimAddThreshold(HIGH_SCORE);
 
         vm.expectEmit(false, false, false, true, address(registry));
-        emit IReputationRegistry.ClaimAddThresholdSet(HIGH_SCORE, 99);
+        emit IReputationRegistry.ClaimAddThresholdSet(HIGH_SCORE, 99, reputationManager);
         registry.setClaimAddThreshold(99);
         vm.stopPrank();
     }
